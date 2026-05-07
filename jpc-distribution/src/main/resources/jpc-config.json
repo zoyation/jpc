@@ -1,0 +1,12 @@
+{
+  "proxyPort": 8888,
+  "webPort": 8080,
+  "defaultProxyServerId": "",
+  "enableSystemProxy": false,
+  "proxyServers": [],
+  "rules": [],
+  "logLevel": "INFO",
+  "verboseLogging": false,
+  "statsRetentionDays": 30,
+  "autoStart": false
+}

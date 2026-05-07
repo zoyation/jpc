@@ -1,0 +1,159 @@
+<template>
+  <div class="dashboard">
+    <h2>流量监控</h2>
+    
+    <!-- 总流量统计卡片 -->
+    <el-row :gutter="20" style="margin-bottom: 20px;">
+      <el-col :span="8">
+        <el-card shadow="hover">
+          <template #header>
+            <div class="card-header">
+              <span>总请求数</span>
+            </div>
+          </template>
+          <div class="stat-value">{{ totalStats.totalRequests || 0 }}</div>
+        </el-card>
+      </el-col>
+      
+      <el-col :span="8">
+        <el-card shadow="hover">
+          <template #header>
+            <div class="card-header">
+              <span>总上传</span>
+            </div>
+          </template>
+          <div class="stat-value success">{{ totalStats.uploadBytes || '0 B' }}</div>
+        </el-card>
+      </el-col>
+      
+      <el-col :span="8">
+        <el-card shadow="hover">
+          <template #header>
+            <div class="card-header">
+              <span>总下载</span>
+            </div>
+          </template>
+          <div class="stat-value primary">{{ totalStats.downloadBytes || '0 B' }}</div>
+        </el-card>
+      </el-col>
+    </el-row>
+    
+    <!-- 应用流量排行 -->
+    <el-card>
+      <template #header>
+        <div class="card-header">
+          <span>应用流量统计</span>
+          <el-button type="primary" size="small" @click="refreshData" style="float: right;">
+            <el-icon><Refresh /></el-icon>刷新
+          </el-button>
+        </div>
+      </template>
+      
+      <el-table :data="appStats" stripe style="width: 100%">
+        <el-table-column prop="appName" label="应用名称" width="180" />
+        <el-table-column prop="totalRequests" label="请求数" width="100" />
+        <el-table-column prop="uploadBytes" label="上传流量" width="120" />
+        <el-table-column prop="downloadBytes" label="下载流量" width="120" />
+        <el-table-column prop="activeConnections" label="活跃连接" width="100" />
+        <el-table-column prop="lastRequestTime" label="最后请求时间" width="180">
+          <template #default="{ row }">
+            {{ formatTime(row.lastRequestTime) }}
+          </template>
+        </el-table-column>
+        <el-table-column label="操作">
+          <template #default="{ row }">
+            <el-button 
+              type="danger" 
+              size="small" 
+              @click="clearAppStats(row.appName)"
+            >
+              清除
+            </el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-card>
+  </div>
+</template>
+
+<script setup>
+import { ref, onMounted } from 'vue'
+import { ElMessage } from 'element-plus'
+import { getTrafficStats, clearTrafficStats } from '@/api'
+import dayjs from 'dayjs'
+
+const totalStats = ref({})
+const appStats = ref([])
+
+// 加载流量数据
+const loadTrafficData = async () => {
+  try {
+    const res = await getTrafficStats()
+    if (res.success) {
+      totalStats.value = JSON.parse(res.data.total)
+      appStats.value = Object.values(JSON.parse(res.data.apps))
+    }
+  } catch (error) {
+    console.error('加载流量数据失败:', error)
+  }
+}
+
+// 刷新数据
+const refreshData = () => {
+  loadTrafficData()
+  ElMessage.success('数据已刷新')
+}
+
+// 清除应用统计
+const clearAppStats = async (appName) => {
+  try {
+    await clearTrafficStats()
+    ElMessage.success('已清除统计')
+    loadTrafficData()
+  } catch (error) {
+    ElMessage.error('清除失败')
+  }
+}
+
+// 格式化时间
+const formatTime = (timestamp) => {
+  if (!timestamp) return '-'
+  return dayjs(timestamp).format('YYYY-MM-DD HH:mm:ss')
+}
+
+onMounted(() => {
+  loadTrafficData()
+  
+  // 每 5 秒自动刷新
+  setInterval(() => {
+    loadTrafficData()
+  }, 5000)
+})
+</script>
+
+<style scoped>
+.dashboard {
+  padding: 20px;
+}
+
+.card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.stat-value {
+  font-size: 32px;
+  font-weight: bold;
+  text-align: center;
+  padding: 20px 0;
+}
+
+.stat-value.success {
+  color: #67C23A;
+}
+
+.stat-value.primary {
+  color: #409EFF;
+}
+</style>

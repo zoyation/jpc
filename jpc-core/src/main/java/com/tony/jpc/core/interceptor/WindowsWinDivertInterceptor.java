@@ -1,0 +1,900 @@
+package com.tony.jpc.core.interceptor;
+
+import com.sun.jna.Pointer;
+import com.sun.jna.platform.win32.Kernel32;
+import com.sun.jna.platform.win32.Psapi;
+import com.sun.jna.platform.win32.WinNT;
+import com.tony.jpc.common.constant.JpcConstants;
+import com.tony.jpc.common.model.ProxyRule;
+import com.tony.jpc.common.model.ProxyServerConfig;
+import com.tony.jpc.core.interceptor.windivert.WinDivertLibrary;
+import com.tony.jpc.core.proxy.ProxyClient;
+import com.tony.jpc.core.util.ProcessInfoUtil;
+import com.tony.jpc.core.util.WinDivertLoader;
+import io.netty.channel.Channel;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.UnknownHostException;
+import java.nio.ByteBuffer;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Windows WinDivert 网络拦截器
+ * <p>
+ * 使用 WinDivert 库在用户态拦截和重定向网络数据包
+ * 需要管理员权限运行
+ */
+public class WindowsWinDivertInterceptor implements NetworkInterceptor {
+
+    private static final Logger logger = LoggerFactory.getLogger(WindowsWinDivertInterceptor.class);
+
+    /**
+     * 代理规则列表
+     */
+    private final List<ProxyRule> rules;
+
+    /**
+     * 代理服务器配置列表
+     */
+    private final List<ProxyServerConfig> proxyServers;
+
+    /**
+     * 是否正在运行
+     */
+    private volatile boolean running = false;
+
+    /**
+     * WinDivert 句柄
+     */
+    private Pointer winDivertHandle = null;
+
+    /**
+     * 规则匹配器
+     */
+    private RuleMatcher ruleMatcher;
+
+    /**
+     * 代理客户端缓存
+     */
+    private Map<String, ProxyClient> proxyClientCache = new ConcurrentHashMap<>();
+
+    /**
+     * 本地代理服务器缓存 (key: localPort, value: ProxyServer)
+     */
+    private Map<Integer, ProxyServerConfig> localProxyMap = new ConcurrentHashMap<>();
+
+    /**
+     * 本地代理服务器实例缓存 (key: localPort, value: Netty Server)
+     */
+    private Map<Integer, io.netty.bootstrap.ServerBootstrap> localProxyServers = new ConcurrentHashMap<>();
+
+    /**
+     * 端口到进程ID的映射缓存 (key: localPort_remoteAddr_remotePort, value: processId)
+     */
+    private Map<String, Integer> portProcessMap = new ConcurrentHashMap<>();
+
+    /**
+     * 上次更新端口映射的时间
+     */
+    private long lastPortMapUpdateTime = 0;
+
+    /**
+     * 端口映射更新间隔（毫秒）
+     */
+    private static final long PORT_MAP_UPDATE_INTERVAL = 1000; // 1秒
+
+    /**
+     * 拦截线程
+     */
+    private Thread interceptThread;
+    WinDivertLibrary instance;
+
+    public WindowsWinDivertInterceptor(List<ProxyRule> rules, List<ProxyServerConfig> proxyServers) {
+        this.rules = rules;
+        this.proxyServers = proxyServers;
+        this.ruleMatcher = new RuleMatcher();
+        this.ruleMatcher.updateRules(rules);
+    }
+
+    @Override
+    public void start() {
+        if (running) {
+            logger.warn("WinDivert 拦截器已经在运行");
+            return;
+        }
+
+        try {
+            // 加载 WinDivert DLL
+            loadWinDivert();
+
+            // 打开 WinDivert 句柄
+            openWinDivert();
+
+            // 启动拦截线程
+            startInterceptThread();
+
+            running = true;
+            logger.info("Windows WinDivert 拦截器已启动");
+
+        } catch (Exception e) {
+            logger.error("启动 WinDivert 拦截器失败", e);
+            throw new RuntimeException("启动 WinDivert 拦截器失败", e);
+        }
+    }
+
+    @Override
+    public void stop() {
+        if (!running) {
+            return;
+        }
+
+        try {
+            // 停止拦截线程
+            stopInterceptThread();
+
+            // 关闭 WinDivert 句柄
+            closeWinDivert();
+
+            // 关闭所有代理客户端
+            closeAllProxyClients();
+
+            // 清理临时文件
+            WinDivertLoader.cleanup();
+
+            running = false;
+            logger.info("Windows WinDivert 拦截器已停止");
+
+        } catch (Exception e) {
+            logger.error("停止 WinDivert 拦截器失败", e);
+        }
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running;
+    }
+
+    @Override
+    public String getType() {
+        return "Windows WinDivert";
+    }
+
+    @Override
+    public String getSupportedOS() {
+        return "windows";
+    }
+
+    /**
+     * 加载 WinDivert DLL
+     */
+    private void loadWinDivert() {
+        logger.debug("加载 WinDivert DLL...");
+
+        // 使用 WinDivertLoader 从 JAR 包中提取并加载
+        WinDivertLoader.load();
+
+        logger.info("WinDivert DLL 加载成功");
+    }
+
+    /**
+     * 打开 WinDivert 句柄
+     */
+    private void openWinDivert() throws IOException {
+        logger.debug("打开 WinDivert 句柄...");
+        // 验证 WinDivert 库是否已正确加载
+        try {
+            instance = WinDivertLibrary.createInstance();
+            logger.debug("WinDivert 库已成功加载");
+        } catch (UnsatisfiedLinkError e) {
+            logger.error("WinDivert 库未正确加载: {}", e.getMessage());
+            throw new IOException("WinDivert 库未正确加载。请确保：\n" +
+                    "1. 以管理员权限运行程序\n" +
+                    "2. WinDivert.dll 和 WinDivert.sys 文件存在且版本匹配\n" +
+                    "3. 系统架构匹配（64位程序需要64位 WinDivert）", e);
+        }
+
+        // 构建过滤规则：使用最简单的规则测试
+        // WinDivert 过滤规则语法参考：https://github.com/basil00/Divert/wiki/WinDivert-Filter-Language
+        String filter = "outbound and not ip.DstAddr == 127.0.0.1";  // 捕获所有流量（用于测试）
+        // 其他常用过滤规则示例：
+        // "outbound" - 只捕获出站流量
+        // "inbound" - 只捕获入站流量
+        // "tcp" - 只捕获 TCP 流量
+        // "udp" - 只捕获 UDP 流量
+        // "outbound and tcp.DstPort == 80" - 只捕获出站 HTTP 流量
+
+        logger.info("WinDivert 过滤规则: {}", filter);
+
+        // 调用 WinDivertOpen
+        // layer: WINDIVERT_LAYER_NETWORK = 0 (网络层)
+        // priority: 0 = 默认优先级
+        // flags: 0 = 默认标志
+        logger.debug("调用 WinDivertOpen(filter=\"{}\", layer={}, priority=0, flags=0)",
+                filter, WinDivertLibrary.WINDIVERT_LAYER_NETWORK);
+        winDivertHandle = instance.WinDivertOpen(
+                filter,
+                WinDivertLibrary.WINDIVERT_LAYER_NETWORK,
+                (short) 0,
+                0L
+        );
+
+        // 检查句柄是否为 INVALID_HANDLE_VALUE (-1)
+        // 注意：WinDivertOpen 失败时返回 INVALID_HANDLE_VALUE，而不是 NULL
+        if (winDivertHandle == null) {
+            int errorCode = Kernel32.INSTANCE.GetLastError();
+            String errorMsg = getWinDivertErrorMessage(errorCode);
+            logger.error("WinDivertOpen 返回 NULL - 错误代码: {}, 错误信息: {}", errorCode, errorMsg);
+            throw new IOException("WinDivertOpen 失败: " + errorMsg + " (错误代码: " + errorCode + ")");
+        }
+
+        long handleValue = Pointer.nativeValue(winDivertHandle);
+        logger.debug("WinDivertOpen 返回句柄值: {}", handleValue);
+
+        if (handleValue == -1L) {
+            int errorCode = Kernel32.INSTANCE.GetLastError();
+            String errorMsg = getWinDivertErrorMessage(errorCode);
+            logger.error("WinDivertOpen 返回无效句柄 (INVALID_HANDLE_VALUE) - 错误代码: {}, 错误信息: {}", errorCode, errorMsg);
+            logger.error("可能的原因：");
+            logger.error("1. 没有以管理员权限运行");
+            logger.error("2. WinDivert 驱动未正确安装");
+            logger.error("3. 过滤规则语法错误");
+            logger.error("4. WinDivert.dll 版本不匹配");
+            logger.error("5. WinDivert.sys 驱动签名验证失败");
+            winDivertHandle = null;
+            throw new IOException("WinDivertOpen 失败: " + errorMsg + " (错误代码: " + errorCode + ")");
+        }
+
+        logger.info("WinDivert 句柄打开成功: {} (native value: {})", winDivertHandle, handleValue);
+
+        // 可选：配置 WinDivert 参数
+        configureWinDivertParams();
+    }
+
+    /**
+     * 配置 WinDivert 参数
+     * 示例：设置队列长度、获取驱动版本等
+     */
+    private void configureWinDivertParams() {
+        try {
+            // 示例1：获取驱动版本
+            long[] majorVersion = new long[1];
+            if (instance.WinDivertGetParam(winDivertHandle, WinDivertLibrary.WINDIVERT_PARAM_VERSION_MAJOR, majorVersion)) {
+                long[] minorVersion = new long[1];
+                instance.WinDivertGetParam(winDivertHandle, WinDivertLibrary.WINDIVERT_PARAM_VERSION_MINOR, minorVersion);
+                logger.info("WinDivert 驱动版本: {}.{}", majorVersion[0], minorVersion[0]);
+            }
+
+            // 示例2：设置队列长度（默认值为 4096）
+            // 如果处理速度慢，可以增加队列长度以避免丢包
+            boolean setResult = instance.WinDivertSetParam(
+                    winDivertHandle,
+                    WinDivertLibrary.WINDIVERT_PARAM_QUEUE_LENGTH,
+                    8192L  // 设置队列为 8196 个数据包
+            );
+            if (setResult) {
+                logger.info("WinDivert 队列长度已设置为 8192");
+            } else {
+                int errorCode = Kernel32.INSTANCE.GetLastError();
+                logger.warn("设置 WinDivert 队列长度失败 - 错误代码: {}", errorCode);
+            }
+
+            // 示例3：获取当前队列长度
+            long[] queueLength = new long[1];
+            if (instance.WinDivertGetParam(winDivertHandle, WinDivertLibrary.WINDIVERT_PARAM_QUEUE_LENGTH, queueLength)) {
+                logger.info("当前 WinDivert 队列长度: {}", queueLength[0]);
+            }
+
+        } catch (Exception e) {
+            logger.warn("配置 WinDivert 参数时出错（非致命错误）", e);
+        }
+    }
+
+    /**
+     * 启动拦截线程
+     */
+    private void startInterceptThread() {
+        interceptThread = new Thread(() -> {
+            logger.info("WinDivert 拦截线程启动");
+
+            int packetCount = 0;
+            long lastLogTime = System.currentTimeMillis();
+
+            ByteBuffer packetBuffer = ByteBuffer.allocateDirect(65536);
+            WinDivertLibrary.WINDIVERT_ADDRESS address = new WinDivertLibrary.WINDIVERT_ADDRESS();
+
+            while (running && !Thread.currentThread().isInterrupted()) {
+                try {
+                    // 接收数据包
+                    int readBytes = recvPacket(packetBuffer, address);
+
+                    if (readBytes > 0) {
+                        packetCount++;
+
+                        // 每 10 秒记录一次统计信息
+                        long now = System.currentTimeMillis();
+                        if (now - lastLogTime > 10000) {
+                            logger.info("已拦截 {} 个数据包", packetCount);
+                            lastLogTime = now;
+                        }
+
+                        // 处理数据包
+                        handlePacket(packetBuffer, address, readBytes);
+                    } else if (readBytes == -1) {
+                        // 短暂休眠，避免 CPU 空转
+                        Thread.sleep(1);
+                    }
+
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                } catch (Exception e) {
+                    if (running) {
+                        logger.error("拦截数据包失败", e);
+                    }
+                }
+            }
+
+            logger.info("WinDivert 拦截线程退出，共处理 {} 个数据包", packetCount);
+        }, "WinDivert-Interceptor");
+
+        interceptThread.setDaemon(true);
+        interceptThread.start();
+    }
+
+    /**
+     * 停止拦截线程
+     */
+    private void stopInterceptThread() {
+        if (interceptThread != null) {
+            interceptThread.interrupt();
+            try {
+                interceptThread.join(5000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /**
+     * 接收数据包
+     */
+    private int recvPacket(ByteBuffer buffer, WinDivertLibrary.WINDIVERT_ADDRESS address) {
+        // 检查句柄是否有效
+        if (winDivertHandle == null) {
+            logger.error("WinDivert 句柄为空，无法接收数据包");
+            return -1;
+        }
+
+        // 重置缓冲区位置
+        buffer.clear();
+
+        int[] recvLen = new int[1];
+        // 注意：参数顺序必须与 C 语言原型一致
+        // WinDivertRecv(handle, pPacket, packetLen, pRecvLen, pAddr)
+        boolean success = instance.WinDivertRecv(
+                winDivertHandle,
+                buffer,
+                buffer.capacity(),
+                recvLen,      // pRecvLen 在 pAddr 之前
+                address
+        );
+
+        if (!success) {
+            int errorCode = Kernel32.INSTANCE.GetLastError();
+            // ERROR_IO_PENDING (997) 是正常情况，表示异步操作未完成
+            // ERROR_INVALID_HANDLE (6) 表示句柄无效
+            if (errorCode == 6) {
+                logger.error("WinDivert 句柄无效！句柄值: {}",
+                        winDivertHandle != null ? Pointer.nativeValue(winDivertHandle) : "null");
+            } else if (errorCode != 997) {
+                logger.warn("WinDivertRecv 失败 - 错误代码: {}", errorCode);
+            }
+            return -1;
+        }
+
+        return recvLen[0];
+    }
+
+    /**
+     * 处理数据包
+     */
+    private void handlePacket(ByteBuffer packet, WinDivertLibrary.WINDIVERT_ADDRESS address, int length) {
+        try {
+            // 解析 IP 头和 TCP 头
+            PacketInfo packetInfo = parsePacket(packet, length);
+
+            if (packetInfo == null) {
+                // 不是 TCP 包，直接转发
+                sendPacket(packet, address, length);
+                return;
+            }
+
+            // 获取进程ID：通过端口映射表查找
+            int processId = getProcessIdByPort(packetInfo.srcIp.getPort(), packetInfo.dstIp);
+            String appName = getProcessName(processId);
+            String appPath = getProcessPath(processId);
+
+            logger.debug("拦截到数据包：进程ID={}, 应用={}, 路径={}, URL={}",
+                    processId, appName, appPath, packetInfo.url);
+
+            // 使用规则匹配器判断是否需要代理
+            ProxyRule matchedRule = ruleMatcher.match(appName, appPath, packetInfo.url);
+
+            if (matchedRule != null && !JpcConstants.PROXY_DIRECT.equals(matchedRule.getProtocol())) {
+                // 需要代理
+                ProxyServerConfig proxyServer = findProxyServer(matchedRule.getProxyServerId());
+
+                if (proxyServer != null) {
+                    // 通过代理服务器转发
+                    forwardViaProxy(packetInfo, proxyServer, address);
+                    return;
+                }
+            }
+
+            // 不需要代理，直接转发
+            sendPacket(packet, address, length);
+
+        } catch (Exception e) {
+            logger.error("处理数据包失败", e);
+            // 出错时仍然转发数据包，避免断网
+            sendPacket(packet, address, length);
+        }
+    }
+
+    /**
+     * 解析数据包
+     */
+    private PacketInfo parsePacket(ByteBuffer packet, int length) throws UnknownHostException {
+        // 简化的 IP/TCP 解析
+        if (length < 40) { // 最小 IP + TCP 头
+            return null;
+        }
+
+        byte firstByte = packet.get(0);
+        int ipVersion = (firstByte >> 4) & 0x0F;
+
+        if (ipVersion != 4) {
+            return null; // 只处理 IPv4
+        }
+
+        int ipHeaderLength = (firstByte & 0x0F) * 4;
+
+        if (length < ipHeaderLength + 20) {
+            return null;
+        }
+
+        // 提取源和目标地址
+        packet.position(12);
+        byte[] srcIp = new byte[4];
+        packet.get(srcIp);
+
+        byte[] dstIp = new byte[4];
+        packet.get(dstIp);
+
+        // 提取端口
+        packet.position(ipHeaderLength);
+        int srcPort = (packet.getShort() & 0xFFFF);
+        int dstPort = (packet.getShort() & 0xFFFF);
+
+        // 提取 TCP 头长度
+        short tcpHeaderInfo = packet.getShort();
+        int tcpHeaderLength = ((tcpHeaderInfo >> 4) & 0x0F) * 4;
+
+        // 计算 TCP payload 的起始位置
+        int tcpPayloadStart = ipHeaderLength + tcpHeaderLength;
+        
+        PacketInfo info = new PacketInfo();
+        info.srcIp = new InetSocketAddress(InetAddress.getByAddress(srcIp), srcPort);
+        info.dstIp = new InetSocketAddress(InetAddress.getByAddress(dstIp), dstPort);
+        info.ipHeaderLength = ipHeaderLength;
+        
+        // 尝试从 TCP payload 中提取 HTTP URL
+        if (length > tcpPayloadStart) {
+            info.url = extractHttpUrl(packet, tcpPayloadStart, length, dstPort, info.dstIp);
+        }
+
+        return info;
+    }
+    
+    /**
+     * 从 TCP payload 中提取 HTTP URL
+     */
+    private String extractHttpUrl(ByteBuffer packet, int payloadStart, int packetLength, int dstPort, InetSocketAddress dstAddress) {
+        try {
+            // 保存当前位置
+            int originalPosition = packet.position();
+            
+            // 移动到 payload 起始位置
+            packet.position(payloadStart);
+            
+            // 计算 payload 长度
+            int payloadLength = packetLength - payloadStart;
+            
+            // 至少需要几个字节才能判断是否是 HTTP 请求
+            if (payloadLength < 7) {
+                packet.position(originalPosition);
+                return null;
+            }
+            
+            // 读取前几个字节，判断是否是 HTTP 方法
+            byte[] methodBytes = new byte[Math.min(7, payloadLength)];
+            packet.get(methodBytes);
+            String methodStart = new String(methodBytes, "ASCII");
+            
+            // 检查是否是常见的 HTTP 方法
+            boolean isHttpRequest = methodStart.startsWith("GET ") ||
+                                    methodStart.startsWith("POST ") ||
+                                    methodStart.startsWith("PUT ") ||
+                                    methodStart.startsWith("DELETE ") ||
+                                    methodStart.startsWith("HEAD ") ||
+                                    methodStart.startsWith("OPTIONS ") ||
+                                    methodStart.startsWith("PATCH ") ||
+                                    methodStart.startsWith("CONNECT ");
+            
+            if (!isHttpRequest) {
+                packet.position(originalPosition);
+                return null;
+            }
+            
+            // 读取完整的 HTTP 请求行（直到 \r\n）
+            packet.position(payloadStart);
+            byte[] payload = new byte[payloadLength];
+            packet.get(payload);
+            
+            String requestStr = new String(payload, "ASCII");
+            int lineEnd = requestStr.indexOf("\r\n");
+            
+            if (lineEnd == -1) {
+                // 尝试只找 \n
+                lineEnd = requestStr.indexOf("\n");
+            }
+            
+            if (lineEnd == -1) {
+                packet.position(originalPosition);
+                return null;
+            }
+            
+            String requestLine = requestStr.substring(0, lineEnd);
+            String[] parts = requestLine.split(" ");
+            
+            if (parts.length < 2) {
+                packet.position(originalPosition);
+                return null;
+            }
+            
+            String url = parts[1];
+            
+            // 如果是 CONNECT 方法，URL 是 host:port 格式
+            if ("CONNECT".equals(parts[0])) {
+                String protocol = (dstPort == 443) ? "https" : "http";
+                url = protocol + "://" + url;
+            }
+            // 如果是绝对 URL，直接使用
+            else if (url.startsWith("http://") || url.startsWith("https://")) {
+                // 已经是完整 URL
+            }
+            // 如果是相对路径，构造完整 URL
+            else {
+                String host = dstAddress.getHostString();
+                int port = dstAddress.getPort();
+                String protocol = (port == 443) ? "https" : "http";
+                
+                if ((port == 80 && "http".equals(protocol)) || 
+                    (port == 443 && "https".equals(protocol))) {
+                    url = protocol + "://" + host + url;
+                } else {
+                    url = protocol + "://" + host + ":" + port + url;
+                }
+            }
+            
+            logger.debug("提取到 HTTP URL: {}", url);
+            
+            // 恢复原始位置
+            packet.position(originalPosition);
+            return url;
+            
+        } catch (Exception e) {
+            logger.debug("提取 HTTP URL 失败", e);
+            return null;
+        }
+    }
+
+    /**
+     * 通过代理服务器转发
+     */
+    private void forwardViaProxy(PacketInfo packetInfo, ProxyServerConfig proxyServer, WinDivertLibrary.WINDIVERT_ADDRESS address) {
+        String targetHost = packetInfo.dstIp.getHostString();
+        int targetPort = packetInfo.dstIp.getPort();
+
+        logger.debug("通过代理转发: {}:{} -> {}:{}",
+                packetInfo.srcIp.getHostString(), packetInfo.srcIp.getPort(),
+                targetHost, targetPort);
+
+        try {
+            // 获取或创建代理客户端
+            String proxyKey = proxyServer.getHost() + ":" + proxyServer.getPort();
+            ProxyClient proxyClient = proxyClientCache.computeIfAbsent(proxyKey,
+                    k -> new ProxyClient(proxyServer));
+
+            // 异步建立代理连接
+            CompletableFuture<Channel> future = proxyClient.connect(targetHost, targetPort);
+
+            future.thenAccept(channel -> {
+                logger.info("代理连接建立: {} -> {}:{}",
+                        packetInfo.srcIp, targetHost, targetPort);
+
+                // TODO: 将原始数据包的数据通过代理 channel 发送
+                // 这需要更复杂的实现，包括：
+                // 1. 缓冲原始 TCP 数据
+                // 2. 通过代理 channel 发送
+                // 3. 接收响应并注入回网络栈
+
+            }).exceptionally(throwable -> {
+                logger.error("代理连接失败", throwable);
+                return null;
+            });
+
+        } catch (Exception e) {
+            logger.error("创建代理连接失败", e);
+        }
+    }
+
+    /**
+     * 发送数据包（重新注入网络栈）
+     */
+    private void sendPacket(ByteBuffer packet, WinDivertLibrary.WINDIVERT_ADDRESS address, int length) {
+        int[] sendLen = new int[1];
+        instance.WinDivertSend(
+                winDivertHandle,
+                packet,
+                length,
+                address,
+                sendLen
+        );
+    }
+
+    /**
+     * 获取 WinDivert 错误消息
+     */
+    private String getWinDivertErrorMessage(int errorCode) {
+        switch (errorCode) {
+            case 2:
+                return "文件未找到（WinDivert.dll 或 WinDivert.sys 不存在）";
+            case 5:
+                return "访问被拒绝（需要管理员权限）";
+            case 87:
+                return "参数错误（过滤规则语法错误或参数无效）";
+            case 123:
+                return "文件名、目录名或卷标语法不正确";
+            case 997:
+                return "重叠 I/O 操作正在进行中（正常情况）";
+            case 998:
+                return "内存访问无效";
+            case 126:
+                return "模块未找到（WinDivert.dll 依赖项缺失）";
+            case 127:
+                return "过程入口点未找到（WinDivert.dll 版本不匹配）";
+            case 577:
+                return "无法加载驱动（WinDivert.sys 签名验证失败或版本不兼容）";
+            default:
+                return "未知错误 (代码: " + errorCode + ")";
+        }
+    }
+
+    /**
+     * 关闭 WinDivert 句柄
+     */
+    private void closeWinDivert() {
+        if (winDivertHandle != null && !winDivertHandle.equals(Pointer.NULL)) {
+            instance.WinDivertClose(winDivertHandle);
+            winDivertHandle = null;
+            logger.info("WinDivert 句柄已关闭");
+        }
+    }
+
+    /**
+     * 关闭所有代理客户端
+     */
+    private void closeAllProxyClients() {
+        proxyClientCache.values().forEach(ProxyClient::shutdown);
+        proxyClientCache.clear();
+    }
+
+    /**
+     * 查找代理服务器配置
+     */
+    private ProxyServerConfig findProxyServer(String proxyServerId) {
+        if (proxyServers == null || proxyServers.isEmpty()) {
+            return null;
+        }
+
+        if (proxyServerId != null && !proxyServerId.isEmpty()) {
+            for (ProxyServerConfig server : proxyServers) {
+                String id = server.getHost() + ":" + server.getPort();
+                if (id.equals(proxyServerId)) {
+                    return server;
+                }
+            }
+            return null;
+        }
+
+        for (ProxyServerConfig server : proxyServers) {
+            if (server.getEnabled() && server.isValid()) {
+                return server;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * 根据端口信息获取进程ID
+     */
+    private int getProcessIdByPort(int localPort, InetSocketAddress remoteAddr) {
+        // 定期更新端口映射表
+        long now = System.currentTimeMillis();
+        if (now - lastPortMapUpdateTime > PORT_MAP_UPDATE_INTERVAL) {
+            updatePortProcessMap();
+            lastPortMapUpdateTime = now;
+        }
+
+        // 构建缓存键：本地端口_远程地址_远程端口
+        String key = localPort + "_" +
+                remoteAddr.getAddress().getHostAddress() + "_" +
+                remoteAddr.getPort();
+
+        Integer processId = portProcessMap.get(key);
+        if (processId != null && processId > 0) {
+            return processId;
+        }
+        // 如果没找到，尝试只通过本地端口查找（模糊匹配）
+        if (processId == null || processId == 0) {
+            // 遍历映射表，查找匹配的本地端口
+            for (Map.Entry<String, Integer> entry : portProcessMap.entrySet()) {
+                String[] parts = entry.getKey().split("_");
+                if (parts.length >= 1) {
+                    try {
+                        int entryLocalPort = Integer.parseInt(parts[0]);
+                        if (entryLocalPort == localPort) {
+                            processId = entry.getValue();
+                            logger.debug("通过本地端口 {} 模糊匹配到进程ID: {}", localPort, processId);
+                            break;
+                        }
+                    } catch (NumberFormatException e) {
+                        // 忽略解析错误
+                    }
+                }
+            }
+        }
+        if (processId == null || processId == 0) {
+            // 缓存未命中时，使用 netstat 补充查询
+            processId = ProcessInfoUtil.getProcessIdByNetstat(localPort);
+            if (processId > 0) {
+                portProcessMap.put(key, processId);  // 更新缓存
+            }
+        }
+        return processId;
+    }
+
+    /**
+     * 更新端口到进程的映射表
+     */
+    private void updatePortProcessMap() {
+        try {
+            // 使用 ProcessInfoUtil 获取最新的 TCP 连接信息
+            List<ProcessInfoUtil.PortProcessInfo> connections =
+                    ProcessInfoUtil.getTcpPortProcessMap();
+
+            // 清空旧映射
+            portProcessMap.clear();
+
+            // 更新映射表
+            for (ProcessInfoUtil.PortProcessInfo conn : connections) {
+                String key = conn.getKey();
+                portProcessMap.put(key, conn.processId);
+            }
+
+            logger.debug("更新端口-进程映射表完成，共 {} 条记录", portProcessMap.size());
+
+        } catch (Exception e) {
+            logger.warn("更新端口-进程映射表失败", e);
+        }
+    }
+
+    /**
+     * 获取进程名称
+     */
+    private String getProcessName(int processId) {
+        try {
+            // 打开进程句柄
+            WinNT.HANDLE process = Kernel32.INSTANCE.OpenProcess(
+                    WinNT.PROCESS_QUERY_LIMITED_INFORMATION,
+                    false,
+                    processId
+            );
+
+            if (process != null && !WinNT.INVALID_HANDLE_VALUE.equals(process)) {
+                try {
+                    // 使用 GetModuleFileNameExW 获取进程路径
+                    char[] pathBuffer = new char[2048];
+                    int pathLength = Psapi.INSTANCE.GetModuleFileNameExW(
+                            process,
+                            null,  // NULL 表示主模块
+                            pathBuffer,
+                            pathBuffer.length
+                    );
+
+                    if (pathLength > 0) {
+                        String fullPath = new String(pathBuffer, 0, pathLength);
+                        // 从完整路径中提取文件名
+                        int lastSlash = Math.max(fullPath.lastIndexOf('\\'), fullPath.lastIndexOf('/'));
+                        if (lastSlash >= 0 && lastSlash < fullPath.length() - 1) {
+                            return fullPath.substring(lastSlash + 1);
+                        }
+                        return fullPath;
+                    }
+                } finally {
+                    Kernel32.INSTANCE.CloseHandle(process);
+                }
+            }
+        } catch (Exception e) {
+            logger.debug("获取进程名称失败: {}", processId, e);
+        }
+
+        return "unknown";
+    }
+
+    /**
+     * 获取进程路径
+     */
+    private String getProcessPath(int processId) {
+        try {
+            // 打开进程句柄
+            WinNT.HANDLE process = Kernel32.INSTANCE.OpenProcess(
+                    WinNT.PROCESS_QUERY_LIMITED_INFORMATION | WinNT.PROCESS_VM_READ,
+                    false,
+                    processId
+            );
+
+            if (process != null && !WinNT.INVALID_HANDLE_VALUE.equals(process)) {
+                try {
+                    // 使用 GetModuleFileNameExW 获取进程完整路径
+                    char[] pathBuffer = new char[2048];
+                    int pathLength = Psapi.INSTANCE.GetModuleFileNameExW(
+                            process,
+                            null,  // NULL 表示主模块
+                            pathBuffer,
+                            pathBuffer.length
+                    );
+
+                    if (pathLength > 0) {
+                        return new String(pathBuffer, 0, pathLength);
+                    }
+                } finally {
+                    Kernel32.INSTANCE.CloseHandle(process);
+                }
+            }
+        } catch (Exception e) {
+            logger.debug("获取进程路径失败: {}", processId, e);
+        }
+
+        return "";
+    }
+
+    /**
+     * 数据包信息
+     */
+    private static class PacketInfo {
+        InetSocketAddress srcIp;
+        InetSocketAddress dstIp;
+        int ipHeaderLength;
+        String url;  // HTTP URL（如果是HTTP请求）
+    }
+}

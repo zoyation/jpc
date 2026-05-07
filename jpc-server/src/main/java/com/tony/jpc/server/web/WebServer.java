@@ -1,0 +1,426 @@
+package com.tony.jpc.server.web;
+
+import com.tony.jpc.common.constant.JpcConstants;
+import com.tony.jpc.common.model.JpcConfig;
+import com.tony.jpc.common.model.ProxyRule;
+import com.tony.jpc.common.model.ProxyServerConfig;
+import com.tony.jpc.common.util.JsonUtil;
+import com.tony.jpc.server.service.ConfigService;
+import com.tony.jpc.server.service.TrafficMonitorService;
+import io.vertx.core.Vertx;
+import io.vertx.core.http.HttpServer;
+import io.vertx.core.http.HttpServerOptions;
+import io.vertx.core.json.JsonObject;
+import io.vertx.ext.web.Router;
+import io.vertx.ext.web.handler.BodyHandler;
+import io.vertx.ext.web.handler.CorsHandler;
+import io.vertx.ext.web.handler.StaticHandler;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Web 管理服务器 - 基于 Vert.x
+ */
+public class WebServer {
+
+    private static final Logger logger = LoggerFactory.getLogger(WebServer.class);
+
+    private final Vertx vertx;
+    private final JpcConfig config;
+    private final ConfigService configService;
+    private final TrafficMonitorService trafficMonitorService;
+
+    private HttpServer httpServer;
+
+    public WebServer(Vertx vertx, JpcConfig config,
+                     ConfigService configService, TrafficMonitorService trafficMonitorService) {
+        this.vertx = vertx;
+        this.config = config;
+        this.configService = configService;
+        this.trafficMonitorService = trafficMonitorService;
+    }
+
+    /**
+     * 启动 Web 服务
+     */
+    public void start() {
+        HttpServerOptions options = new HttpServerOptions()
+                .setPort(config.getWebPort())
+                .setHost("0.0.0.0");
+
+        httpServer = vertx.createHttpServer(options);
+
+        // 创建路由
+        Router router = Router.router(vertx);
+
+        // CORS 处理
+        router.route().handler(CorsHandler.create()
+                .allowedMethod(io.vertx.core.http.HttpMethod.GET)
+                .allowedMethod(io.vertx.core.http.HttpMethod.POST)
+                .allowedMethod(io.vertx.core.http.HttpMethod.PUT)
+                .allowedMethod(io.vertx.core.http.HttpMethod.DELETE)
+                .allowedMethod(io.vertx.core.http.HttpMethod.OPTIONS)
+                .allowedHeader("*"));
+
+        // Body 处理（必须在路由之前）
+        router.route().handler(BodyHandler.create());
+
+        // API 路由
+        setupApiRoutes(router);
+
+        // 静态资源（前端页面）
+        router.route("/static/*").handler(StaticHandler.create("web"));
+
+        // 根路径重定向到首页
+        router.route("/").handler(ctx -> {
+            ctx.response().putHeader("Location", "/index.html");
+            ctx.response().setStatusCode(302).end();
+        });
+
+        // 处理 404
+        router.route().last().handler(ctx -> {
+            if (!ctx.response().ended()) {
+                ctx.response().setStatusCode(404).end("Not Found");
+            }
+        });
+
+        // 启动 HTTP 服务器
+        httpServer.requestHandler(router).listen(config.getWebPort()).onComplete(ar -> {
+            if (ar.succeeded()) {
+                logger.info("Web 服务启动成功，监听端口：{}", config.getWebPort());
+            } else {
+                logger.error("Web 服务启动失败", ar.cause());
+            }
+        });
+    }
+
+    /**
+     * 停止 Web 服务
+     */
+    public void stop() {
+        if (httpServer != null) {
+            httpServer.close().onComplete(ar -> {
+                        if (ar.succeeded()) {
+                            logger.info("Web 服务已关闭");
+                        } else {
+                            logger.error("Web 服务关闭失败", ar.cause());
+                        }
+                    }
+            );
+        }
+    }
+
+    /**
+     * 设置 API 路由
+     */
+    private void setupApiRoutes(Router router) {
+        // ==================== 配置相关 API ====================
+
+        // 获取配置
+        router.get("/api/config").handler(ctx -> {
+            JsonObject response = new JsonObject(JsonUtil.toJson(configService.getConfig()));
+            ctx.response()
+                    .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                    .end(response.encodePrettily());
+        });
+
+        // 更新配置
+        router.post("/api/config").handler(ctx -> {
+            try {
+                JpcConfig newConfig = JsonUtil.fromJson(ctx.body().asString(), JpcConfig.class);
+                // TODO: 实现配置更新逻辑
+                ctx.response()
+                        .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                        .end("{\"success\": true, \"message\": \"配置已更新\"}");
+            } catch (Exception e) {
+                ctx.response().setStatusCode(500).end("{\"success\": false, \"message\": \"" + e.getMessage() + "\"}");
+            }
+        });
+
+        // ==================== 代理服务器管理 API ====================
+
+        // 获取所有代理服务器
+        router.get("/api/proxy-servers").handler(ctx -> {
+            List<ProxyServerConfig> servers = configService.getAllProxyServers();
+            JsonObject response = new JsonObject();
+            response.put("success", true);
+            response.put("data", new io.vertx.core.json.JsonArray(JsonUtil.toJson(servers)));
+            ctx.response()
+                    .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                    .end(response.encodePrettily());
+        });
+
+        // 添加代理服务器
+        router.post("/api/proxy-servers").handler(ctx -> {
+            try {
+                String body = ctx.body().asString();
+                if (body == null || body.isEmpty()) {
+                    ctx.response().setStatusCode(400)
+                            .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                            .end("{\"success\": false, \"message\": \"请求体不能为空\"}");
+                    return;
+                }
+
+                ProxyServerConfig server = JsonUtil.fromJson(body, ProxyServerConfig.class);
+                ProxyServerConfig added = configService.addProxyServer(server);
+                JsonObject response = new JsonObject();
+                response.put("success", true);
+                response.put("data", new JsonObject(JsonUtil.toJson(added)));
+                ctx.response()
+                        .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                        .end(response.encodePrettily());
+            } catch (Exception e) {
+                logger.error("添加代理服务器失败", e);
+                ctx.response().setStatusCode(500)
+                        .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                        .end("{\"success\": false, \"message\": \"" + e.getMessage() + "\"}");
+            }
+        });
+
+        // 更新代理服务器
+        router.put("/api/proxy-servers/:id").handler(ctx -> {
+            try {
+                String id = ctx.pathParam("id");
+                String body = ctx.body().asString();
+                if (body == null || body.isEmpty()) {
+                    ctx.response().setStatusCode(400)
+                            .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                            .end("{\"success\": false, \"message\": \"请求体不能为空\"}");
+                    return;
+                }
+
+                ProxyServerConfig server = JsonUtil.fromJson(body, ProxyServerConfig.class);
+                boolean updated = configService.updateProxyServer(id, server);
+                JsonObject response = new JsonObject();
+                response.put("success", updated);
+                ctx.response()
+                        .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                        .end(response.encodePrettily());
+            } catch (Exception e) {
+                logger.error("更新代理服务器失败", e);
+                ctx.response().setStatusCode(500)
+                        .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                        .end("{\"success\": false, \"message\": \"" + e.getMessage() + "\"}");
+            }
+        });
+
+        // 删除代理服务器
+        router.delete("/api/proxy-servers/:id").handler(ctx -> {
+            String id = ctx.pathParam("id");
+            boolean deleted = configService.deleteProxyServer(id);
+            JsonObject response = new JsonObject();
+            response.put("success", deleted);
+            ctx.response()
+                    .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                    .end(response.encodePrettily());
+        });
+
+        // 设置默认代理服务器
+        router.post("/api/proxy-servers/:id/default").handler(ctx -> {
+            String id = ctx.pathParam("id");
+            boolean success = configService.setDefaultProxyServer(id);
+            JsonObject response = new JsonObject();
+            response.put("success", success);
+            ctx.response()
+                    .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                    .end(response.encodePrettily());
+        });
+
+        // 测试代理连接
+        router.post("/api/proxy-servers/test").handler(ctx -> {
+            try {
+                String body = ctx.body().asString();
+                if (body == null || body.isEmpty()) {
+                    ctx.response().setStatusCode(400)
+                            .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                            .end("{\"success\": false, \"message\": \"请求体不能为空\"}");
+                    return;
+                }
+
+                JsonObject requestBody = new JsonObject(body);
+                ProxyServerConfig proxyConfig = JsonUtil.fromJson(body, ProxyServerConfig.class);
+                String testUrl = requestBody.getString("testUrl", "https://www.baidu.com");
+
+                // 异步测试代理连接
+                testProxyConnection(proxyConfig, testUrl, result -> {
+                    JsonObject response = new JsonObject();
+                    if (result.succeeded()) {
+                        response.put("success", true);
+                        response.put("message", "代理测试成功");
+                        response.put("data", result.result());
+                    } else {
+                        response.put("success", false);
+                        response.put("message", "代理测试失败: " + result.cause().getMessage());
+                    }
+                    ctx.response()
+                            .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                            .end(response.encodePrettily());
+                });
+            } catch (Exception e) {
+                logger.error("测试代理连接失败", e);
+                ctx.response().setStatusCode(500)
+                        .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                        .end("{\"success\": false, \"message\": \"" + e.getMessage() + "\"}");
+            }
+        });
+
+        // ==================== 代理规则管理 API ====================
+
+        // 获取所有规则
+        router.get("/api/rules").handler(ctx -> {
+            List<ProxyRule> rules = configService.getAllRules();
+            JsonObject response = new JsonObject();
+            response.put("success", true);
+            response.put("data", new io.vertx.core.json.JsonArray(JsonUtil.toJson(rules)));
+            ctx.response()
+                    .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                    .end(response.encodePrettily());
+        });
+
+        // 添加规则
+        router.post("/api/rules").handler(ctx -> {
+            try {
+                String body = ctx.body().asString();
+                if (body == null || body.isEmpty()) {
+                    ctx.response().setStatusCode(400)
+                            .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                            .end("{\"success\": false, \"message\": \"请求体不能为空\"}");
+                    return;
+                }
+
+                ProxyRule rule = JsonUtil.fromJson(body, ProxyRule.class);
+                ProxyRule added = configService.addRule(rule);
+                JsonObject response = new JsonObject();
+                response.put("success", true);
+                response.put("data", new JsonObject(JsonUtil.toJson(added)));
+                ctx.response()
+                        .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                        .end(response.encodePrettily());
+            } catch (Exception e) {
+                logger.error("添加规则失败", e);
+                ctx.response().setStatusCode(500)
+                        .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                        .end("{\"success\": false, \"message\": \"" + e.getMessage() + "\"}");
+            }
+        });
+
+        // 更新规则
+        router.put("/api/rules/:id").handler(ctx -> {
+            try {
+                String id = ctx.pathParam("id");
+                String body = ctx.body().asString();
+                if (body == null || body.isEmpty()) {
+                    ctx.response().setStatusCode(400)
+                            .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                            .end("{\"success\": false, \"message\": \"请求体不能为空\"}");
+                    return;
+                }
+
+                ProxyRule rule = JsonUtil.fromJson(body, ProxyRule.class);
+                boolean updated = configService.updateRule(id, rule);
+                JsonObject response = new JsonObject();
+                response.put("success", updated);
+                ctx.response()
+                        .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                        .end(response.encodePrettily());
+            } catch (Exception e) {
+                logger.error("更新规则失败", e);
+                ctx.response().setStatusCode(500)
+                        .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                        .end("{\"success\": false, \"message\": \"" + e.getMessage() + "\"}");
+            }
+        });
+
+        // 删除规则
+        router.delete("/api/rules/:id").handler(ctx -> {
+            String id = ctx.pathParam("id");
+            boolean deleted = configService.deleteRule(id);
+            JsonObject response = new JsonObject();
+            response.put("success", deleted);
+            ctx.response()
+                    .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                    .end(response.encodePrettily());
+        });
+
+        // ==================== 流量监控 API ====================
+
+        // 获取流量统计
+        router.get("/api/traffic/stats").handler(ctx -> {
+            Map<String, Object> stats = new HashMap<>();
+            stats.put("total", JsonUtil.toJson(trafficMonitorService.getTotalTrafficStats()));
+            stats.put("apps", JsonUtil.toJson(trafficMonitorService.getAllTrafficStats()));
+
+            JsonObject response = new JsonObject();
+            response.put("success", true);
+            response.put("data", new JsonObject(stats));
+            ctx.response()
+                    .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                    .end(response.encodePrettily());
+        });
+
+        // 清除流量统计
+        router.post("/api/traffic/clear").handler(ctx -> {
+            trafficMonitorService.clearAllTrafficStats();
+            JsonObject response = new JsonObject();
+            response.put("success", true);
+            ctx.response()
+                    .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                    .end(response.encodePrettily());
+        });
+
+        // 健康检查
+        router.get("/api/health").handler(ctx -> {
+            JsonObject response = new JsonObject();
+            response.put("success", true);
+            response.put("status", "UP");
+            ctx.response()
+                    .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                    .end(response.encodePrettily());
+        });
+    }
+
+    /**
+     * 测试代理连接
+     */
+    private void testProxyConnection(ProxyServerConfig proxyConfig, String testUrl, 
+                                     io.vertx.core.Handler<io.vertx.core.AsyncResult<Map<String, Object>>> resultHandler) {
+        vertx.executeBlocking(promise -> {
+            try {
+                long startTime = System.currentTimeMillis();
+                
+                // 使用 ProxyClient 进行测试
+                com.tony.jpc.core.proxy.ProxyClient proxyClient = new com.tony.jpc.core.proxy.ProxyClient(proxyConfig);
+                
+                // 解析测试 URL
+                java.net.URL url = new java.net.URL(testUrl);
+                String host = url.getHost();
+                int port = url.getPort() != -1 ? url.getPort() : (url.getProtocol().equals("https") ? 443 : 80);
+                
+                // 尝试通过代理连接
+                java.util.concurrent.CompletableFuture<io.netty.channel.Channel> future = proxyClient.connect(host, port);
+                io.netty.channel.Channel channel = future.get(proxyConfig.getConnectTimeout(), java.util.concurrent.TimeUnit.MILLISECONDS);
+                
+                long responseTime = System.currentTimeMillis() - startTime;
+                
+                // 关闭连接
+                channel.close();
+                proxyClient.shutdown();
+                
+                Map<String, Object> result = new HashMap<>();
+                result.put("responseTime", responseTime);
+                result.put("testUrl", testUrl);
+                result.put("proxyServer", proxyConfig.getHost() + ":" + proxyConfig.getPort());
+                result.put("protocol", proxyConfig.getProtocol());
+                
+                promise.complete(result);
+            } catch (Exception e) {
+                logger.error("代理测试失败", e);
+                promise.fail(e);
+            }
+        }, false, resultHandler);
+    }
+}

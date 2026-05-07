@@ -1,37 +1,87 @@
-# j-proxy 用户端代理工具
+# JPC Proxy Client
 
-#### 介绍
-使用java开发的用户端代理工具，包括网络流量拦截、代理协议支持（需支持HTTP、HTTPS、SOCKS4、SOCKS5等常见代理协议）、规则配置（允许用户设置哪些流量走代理，哪些直连）、日志与监控（记录流量信息、代理状态）等功能。
+高性能代理客户端，支持多操作系统网络拦截和代理转发。
 
-#### 软件架构
-软件架构说明
+## 功能特性
 
+- 🚀 基于 Netty 和 Vert.x 的高性能网络处理
+- 🌐 支持 SOCKS5、SOCKS4、HTTP、HTTPS 代理协议
+- 💻 跨平台支持（Windows、Linux、macOS）
+- 🎯 按应用名称配置代理规则
+- 📊 实时流量监控
+- 🖥️ Web 配置界面
+- 🔧 可安装为系统服务并自启动
 
-#### 安装教程
+## 模块结构
 
-1.  xxxx
-2.  xxxx
-3.  xxxx
+```
+jpc/
+├── jpc-common      # 公共模块（工具类、常量、模型）
+├── jpc-core        # 核心拦截模块（网络层请求拦截）
+├── jpc-server      # 服务模块（配置管理、Web 服务）
+└── jpc-distribution # 打包分发模块
+```
 
-#### 使用说明
+## 快速开始
 
-1.  xxxx
-2.  xxxx
-3.  xxxx
+### 前置要求
 
-#### 参与贡献
+- JDK 17+
+- Node.js 18+
+- Maven 3.6+
 
-1.  Fork 本仓库
-2.  新建 Feat_xxx 分支
-3.  提交代码
-4.  新建 Pull Request
+### 构建项目
 
+```bash
+mvn clean install
+```
 
-#### 特技
+### 运行应用
 
-1.  使用 Readme\_XXX.md 来支持不同的语言，例如 Readme\_en.md, Readme\_zh.md
-2.  Gitee 官方博客 [blog.gitee.com](https://blog.gitee.com)
-3.  你可以 [https://gitee.com/explore](https://gitee.com/explore) 这个地址来了解 Gitee 上的优秀开源项目
-4.  [GVP](https://gitee.com/gvp) 全称是 Gitee 最有价值开源项目，是综合评定出的优秀开源项目
-5.  Gitee 官方提供的使用手册 [https://gitee.com/help](https://gitee.com/help)
-6.  Gitee 封面人物是一档用来展示 Gitee 会员风采的栏目 [https://gitee.com/gitee-stars/](https://gitee.com/gitee-stars/)
+**开发模式：**
+```bash
+cd jpc/jpc-server
+mvn exec:java -Dexec.mainClass="com.tony.jpc.server.JpcServerApplication"
+```
+
+**生产模式（打包后）：**
+```bash
+# Windows
+jpc-distribution/target/jpc-1.0.0/bin/jpc.exe start
+
+# Linux/macOS
+./jpc-distribution/target/jpc-1.0.0/bin/jpc start
+```
+
+### 安装为系统服务
+
+**Windows:**
+```bash
+jpc.exe install-service
+```
+
+**Linux:**
+```bash
+sudo ./jpc install-service
+```
+
+**macOS:**
+```bash
+sudo ./jpc install-service
+```
+
+## 访问配置界面
+
+启动后访问：http://localhost:8080
+
+## 技术栈
+
+- **后端框架**: Netty 4.1, Vert.x 4.5
+- **前端框架**: Vue 3 + Vite
+- **构建工具**: Maven
+- **日志框架**: Logback
+- **工具库**: Guava, Apache Commons
+
+## License
+
+MIT License
