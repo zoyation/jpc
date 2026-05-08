@@ -9,9 +9,8 @@
     <artifactId>jpc-parent</artifactId>
     <version>1.0.0</version>
     <packaging>pom</packaging>
-
-    <name>JPC Proxy Client</name>
-    <description>JPC 高性能代理客户端 - 支持多操作系统网络拦截和代理转发</description>
+    <name>jpc-java proxy client</name>
+    <description>java开发的跨平台代理客户端 - 支持多操作系统网络拦截和代理转发</description>
 
     <modules>
         <module>jpc-common</module>
@@ -24,7 +23,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.source>17</maven.compiler.source>
         <maven.compiler.target>17</maven.compiler.target>
-        
+
         <!-- 核心依赖版本 -->
         <netty.version>4.2.5.Final</netty.version>
         <vertx.version>5.0.5</vertx.version>
@@ -35,7 +34,7 @@
         <guava.version>33.0.0-jre</guava.version>
         <commons-lang3.version>3.14.0</commons-lang3.version>
         <commons-io.version>2.15.0</commons-io.version>
-        
+
         <!-- 前端打包插件 -->
         <frontend-maven-plugin.version>1.14.2</frontend-maven-plugin.version>
         <assembly.plugin.version>3.6.0</assembly.plugin.version>
@@ -146,7 +145,7 @@
                         <encoding>UTF-8</encoding>
                     </configuration>
                 </plugin>
-                
+
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-resources-plugin</artifactId>
@@ -155,25 +154,25 @@
                         <encoding>UTF-8</encoding>
                     </configuration>
                 </plugin>
-                
+
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-jar-plugin</artifactId>
                     <version>3.3.0</version>
                 </plugin>
-                
+
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-assembly-plugin</artifactId>
                     <version>${assembly.plugin.version}</version>
                 </plugin>
-                
-<!--                <plugin>-->
-<!--                    <groupId>com.github.eirslett</groupId>-->
-<!--                    <artifactId>frontend-maven-plugin</artifactId>-->
-<!--                    <version>${frontend-maven-plugin.version}</version>-->
-<!--                </plugin>-->
-                
+
+                <!--                <plugin>-->
+                <!--                    <groupId>com.github.eirslett</groupId>-->
+                <!--                    <artifactId>frontend-maven-plugin</artifactId>-->
+                <!--                    <version>${frontend-maven-plugin.version}</version>-->
+                <!--                </plugin>-->
+
                 <plugin>
                     <groupId>org.codehaus.mojo</groupId>
                     <artifactId>exec-maven-plugin</artifactId>

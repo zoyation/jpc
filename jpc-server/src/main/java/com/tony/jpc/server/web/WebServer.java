@@ -7,6 +7,7 @@ import com.tony.jpc.common.model.ProxyServerConfig;
 import com.tony.jpc.common.util.JsonUtil;
 import com.tony.jpc.server.service.ConfigService;
 import com.tony.jpc.server.service.TrafficMonitorService;
+import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
@@ -246,7 +247,7 @@ public class WebServer {
                 String testUrl = requestBody.getString("testUrl", "https://www.baidu.com");
 
                 // 异步测试代理连接
-                testProxyConnection(proxyConfig, testUrl, result -> {
+                testProxyConnection(proxyConfig, testUrl).onComplete(result -> {
                     JsonObject response = new JsonObject();
                     if (result.succeeded()) {
                         response.put("success", true);
@@ -386,41 +387,37 @@ public class WebServer {
     /**
      * 测试代理连接
      */
-    private void testProxyConnection(ProxyServerConfig proxyConfig, String testUrl, 
-                                     io.vertx.core.Handler<io.vertx.core.AsyncResult<Map<String, Object>>> resultHandler) {
-        vertx.executeBlocking(promise -> {
+    private Future<Map<String, Object>> testProxyConnection(ProxyServerConfig proxyConfig, String testUrl) {
+        return vertx.executeBlocking(() -> {
             try {
                 long startTime = System.currentTimeMillis();
-                
                 // 使用 ProxyClient 进行测试
                 com.tony.jpc.core.proxy.ProxyClient proxyClient = new com.tony.jpc.core.proxy.ProxyClient(proxyConfig);
-                
                 // 解析测试 URL
                 java.net.URL url = new java.net.URL(testUrl);
                 String host = url.getHost();
                 int port = url.getPort() != -1 ? url.getPort() : (url.getProtocol().equals("https") ? 443 : 80);
-                
+
                 // 尝试通过代理连接
                 java.util.concurrent.CompletableFuture<io.netty.channel.Channel> future = proxyClient.connect(host, port);
                 io.netty.channel.Channel channel = future.get(proxyConfig.getConnectTimeout(), java.util.concurrent.TimeUnit.MILLISECONDS);
-                
+
                 long responseTime = System.currentTimeMillis() - startTime;
-                
+
                 // 关闭连接
                 channel.close();
                 proxyClient.shutdown();
-                
+
                 Map<String, Object> result = new HashMap<>();
                 result.put("responseTime", responseTime);
                 result.put("testUrl", testUrl);
                 result.put("proxyServer", proxyConfig.getHost() + ":" + proxyConfig.getPort());
                 result.put("protocol", proxyConfig.getProtocol());
-                
-                promise.complete(result);
+                return result;
             } catch (Exception e) {
                 logger.error("代理测试失败", e);
-                promise.fail(e);
+                throw e;
             }
-        }, false, resultHandler);
+        }, false);
     }
 }

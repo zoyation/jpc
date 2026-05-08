@@ -13,11 +13,7 @@ import java.util.List;
  * WinDivert JNA 接口
  * <p>
  * C 语言原始定义参考：
- * WINDIVERTEXPORT HANDLE WinDivertOpen(
- * __in        const char *filter,
- * __in        WINDIVERT_LAYER layer,
- * __in        INT16 priority,
- * __in        UINT64 flags);
+ * https://github.com/basil00/WinDivert/releases
  */
 public interface WinDivertLibrary extends StdCallLibrary {
 
@@ -40,6 +36,28 @@ public interface WinDivertLibrary extends StdCallLibrary {
     int WINDIVERT_PARAM_QUEUE_SIZE = 2;      // Packet queue size
     int WINDIVERT_PARAM_VERSION_MAJOR = 3;   // Driver version major
     int WINDIVERT_PARAM_VERSION_MINOR = 4;   // Driver version minor
+
+    /**
+     * WinDivertRecvEx / WinDivertSendEx 标志位
+     * 对应 C 语言中的 WINDIVERT_FLAG_*
+     */
+    long WINDIVERT_FLAG_NONE = 0x0000L;           // 默认行为
+    long WINDIVERT_FLAG_DEFRAGMENT = 0x0001L;     // 自动分片重组
+    long WINDIVERT_FLAG_SNIFF = 0x0002L;          // 嗅探模式（不阻断）
+    long WINDIVERT_FLAG_DROP = 0x0004L;           // 丢弃数据包
+    long WINDIVERT_FLAG_RECV_ONLY = 0x0008L;      // 仅接收
+    long WINDIVERT_FLAG_READ_ONLY = 0x0008L;      // 仅读取（同 RECV_ONLY）
+    long WINDIVERT_FLAG_SEND_ONLY = 0x0010L;      // 仅发送
+    long WINDIVERT_FLAG_WRITE_ONLY = 0x0010L;     // 仅写入（同 SEND_ONLY）
+    long WINDIVERT_FLAG_NO_INSTALL = 0x0020L;     // 不自动安装驱动
+
+    /**
+     * WinDivertShutdown 关闭方式枚举
+     * 对应 C 语言中的 WINDIVERT_SHUTDOWN
+     */
+    int WINDIVERT_SHUTDOWN_RECV = 0x1;     // 关闭接收操作
+    int WINDIVERT_SHUTDOWN_SEND = 0x2;     // 关闭发送操作
+    int WINDIVERT_SHUTDOWN_BOTH = 0x3;     // 同时关闭接收和发送（RECV | SEND）
 
     /**
      * WinDivert 库实例（延迟加载）
@@ -158,17 +176,71 @@ public interface WinDivertLibrary extends StdCallLibrary {
      * __in        HANDLE handle,
      * __in        const VOID *pPacket,
      * __in        UINT packetLen,
-     * __in        const WINDIVERT_ADDRESS *pAddr,
-     * __out_opt   UINT *pSendLen);
+     * __out_opt   UINT *pSendLen,
+     * __in        const WINDIVERT_ADDRESS *pAddr);
      *
      * @param handle    WinDivert 句柄
      * @param pPacket   数据包
      * @param packetLen 数据包长度
-     * @param pAddr     地址结构
      * @param pSendLen  发送的字节数（输出）
+     * @param pAddr     地址结构
      * @return TRUE 成功，FALSE 失败
      */
-    boolean WinDivertSend(Pointer handle, ByteBuffer pPacket, int packetLen, WINDIVERT_ADDRESS pAddr, int[] pSendLen);
+    boolean WinDivertSend(Pointer handle, ByteBuffer pPacket, int packetLen, int[] pSendLen, WINDIVERT_ADDRESS pAddr);
+
+    /**
+     * 接收数据包（扩展版本，支持异步 I/O）
+     * <p>
+     * C 语言原型：
+     * WINDIVERTEXPORT BOOL WinDivertRecvEx(
+     * __in        HANDLE handle,
+     * __out_opt   VOID *pPacket,
+     * __in        UINT packetLen,
+     * __out_opt   UINT *pRecvLen,
+     * __in        UINT64 flags,
+     * __out       WINDIVERT_ADDRESS *pAddr,
+     * __inout_opt UINT *pAddrLen,
+     * __inout_opt LPOVERLAPPED lpOverlapped);
+     *
+     * @param handle      WinDivert 句柄
+     * @param pPacket     数据包缓冲区（输出）
+     * @param packetLen   缓冲区长度
+     * @param pRecvLen    接收到的字节数（输出）
+     * @param flags       标志位（UINT64），0 表示默认行为
+     * @param pAddr       地址结构（输出）
+     * @param pAddrLen    地址结构长度（输入/输出），可为 null
+     * @param lpOverlapped 重叠 I/O 结构，可为 null（同步调用时）
+     * @return TRUE 成功，FALSE 失败
+     */
+    boolean WinDivertRecvEx(Pointer handle, ByteBuffer pPacket, int packetLen, int[] pRecvLen, 
+                            long flags, WINDIVERT_ADDRESS pAddr, int[] pAddrLen, Pointer lpOverlapped);
+
+    /**
+     * 发送数据包（扩展版本，支持异步 I/O）
+     * <p>
+     * C 语言原型：
+     * WINDIVERTEXPORT BOOL WinDivertSendEx(
+     * __in        HANDLE handle,
+     * __in        const VOID *pPacket,
+     * __in        UINT packetLen,
+     * __out_opt   UINT *pSendLen,
+     * __in        UINT64 flags,
+     * __in        const WINDIVERT_ADDRESS *pAddr,
+     * __in        UINT addrLen,
+     * __inout_opt LPOVERLAPPED lpOverlapped);
+     *
+     * @param handle      WinDivert 句柄
+     * @param pPacket     数据包
+     * @param packetLen   数据包长度
+     * @param pSendLen    发送的字节数（输出）
+     * @param flags       标志位（UINT64），0 表示默认行为
+     * @param pAddr       地址结构
+     * @param addrLen     地址结构长度（通常为 WINDIVERT_ADDRESS 的大小）
+     * @param lpOverlapped 重叠 I/O 结构，可为 null（同步调用时）
+     * @return TRUE 成功，FALSE 失败
+     */
+    boolean WinDivertSendEx(Pointer handle, ByteBuffer pPacket, int packetLen, int[] pSendLen,
+                            long flags, WINDIVERT_ADDRESS pAddr, int addrLen, Pointer lpOverlapped);
 
     /**
      * 关闭 WinDivert 句柄
@@ -177,6 +249,26 @@ public interface WinDivertLibrary extends StdCallLibrary {
      * @return TRUE 成功，FALSE 失败
      */
     boolean WinDivertClose(Pointer handle);
+
+    /**
+     * 关闭 WinDivert 句柄的接收或发送操作
+     * <p>
+     * 用于优雅地关闭 WinDivert 句柄，使得正在进行的 Recv/Send 操作能够完成。
+     * 通常在调用 WinDivertClose 之前使用，以避免阻塞。
+     * <p>
+     * C 语言原型：
+     * WINDIVERTEXPORT BOOL WinDivertShutdown(
+     * __in        HANDLE handle,
+     * __in        WINDIVERT_SHUTDOWN how);
+     *
+     * @param handle WinDivert 句柄
+     * @param how    关闭方式：
+     *               - WINDIVERT_SHUTDOWN_RECV: 关闭接收操作
+     *               - WINDIVERT_SHUTDOWN_SEND: 关闭发送操作
+     *               - WINDIVERT_SHUTDOWN_BOTH: 同时关闭接收和发送
+     * @return TRUE 成功，FALSE 失败
+     */
+    boolean WinDivertShutdown(Pointer handle, int how);
 
     /**
      * 设置 WinDivert 句柄参数

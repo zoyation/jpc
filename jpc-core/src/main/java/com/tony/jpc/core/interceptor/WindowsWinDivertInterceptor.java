@@ -272,14 +272,15 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             }
 
             // 示例2：设置队列长度（默认值为 4096）
-            // 如果处理速度慢，可以增加队列长度以避免丢包
+            // 增加队列长度以减少高负载下的丢包风险
+            // 对于高流量场景，建议设置为 16384 或更高
             boolean setResult = instance.WinDivertSetParam(
                     winDivertHandle,
                     WinDivertLibrary.WINDIVERT_PARAM_QUEUE_LENGTH,
-                    8192L  // 设置队列为 8196 个数据包
+                    16384L  // 设置队列为 16384 个数据包（是默认值的 4 倍）
             );
             if (setResult) {
-                logger.info("WinDivert 队列长度已设置为 8192");
+                logger.info("WinDivert 队列长度已设置为 16384");
             } else {
                 int errorCode = Kernel32.INSTANCE.GetLastError();
                 logger.warn("设置 WinDivert 队列长度失败 - 错误代码: {}", errorCode);
@@ -289,6 +290,17 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             long[] queueLength = new long[1];
             if (instance.WinDivertGetParam(winDivertHandle, WinDivertLibrary.WINDIVERT_PARAM_QUEUE_LENGTH, queueLength)) {
                 logger.info("当前 WinDivert 队列长度: {}", queueLength[0]);
+            }
+            
+            // 示例4：设置队列时间（毫秒）
+            // 控制数据包在队列中的最大等待时间
+            boolean setTimeResult = instance.WinDivertSetParam(
+                    winDivertHandle,
+                    WinDivertLibrary.WINDIVERT_PARAM_QUEUE_TIME,
+                    2000L  // 2 秒超时
+            );
+            if (setTimeResult) {
+                logger.info("WinDivert 队列超时时间已设置为 2000ms");
             }
 
         } catch (Exception e) {
@@ -304,6 +316,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             logger.info("WinDivert 拦截线程启动");
 
             int packetCount = 0;
+            int droppedCount = 0;  // 统计丢包数
             long lastLogTime = System.currentTimeMillis();
 
             ByteBuffer packetBuffer = ByteBuffer.allocateDirect(65536);
@@ -311,7 +324,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
 
             while (running && !Thread.currentThread().isInterrupted()) {
                 try {
-                    // 接收数据包
+                    // 接收数据包（阻塞调用，直到有数据包或超时）
                     int readBytes = recvPacket(packetBuffer, address);
 
                     if (readBytes > 0) {
@@ -320,13 +333,15 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
                         // 每 10 秒记录一次统计信息
                         long now = System.currentTimeMillis();
                         if (now - lastLogTime > 10000) {
-                            logger.info("已拦截 {} 个数据包", packetCount);
+                            logger.info("已拦截 {} 个数据包，丢包 {} 个", packetCount, droppedCount);
                             lastLogTime = now;
                         }
 
-                        // 处理数据包
+                        // 处理数据包（同步处理，确保不丢包）
                         handlePacket(packetBuffer, address, readBytes);
+                        
                     } else if (readBytes == -1) {
+                        // recvPacket 返回 -1 可能是错误或无数据
                         // 短暂休眠，避免 CPU 空转
                         Thread.sleep(1);
                     }
@@ -336,15 +351,17 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
                     break;
                 } catch (Exception e) {
                     if (running) {
-                        logger.error("拦截数据包失败", e);
+                        logger.error("拦截数据包异常，可能导致丢包", e);
+                        droppedCount++;
                     }
                 }
             }
 
-            logger.info("WinDivert 拦截线程退出，共处理 {} 个数据包", packetCount);
+            logger.info("WinDivert 拦截线程退出，共处理 {} 个数据包，丢包 {} 个", packetCount, droppedCount);
         }, "WinDivert-Interceptor");
 
-        interceptThread.setDaemon(true);
+        interceptThread.setDaemon(false);  // 改为非守护线程，确保完整关闭
+        interceptThread.setPriority(Thread.MAX_PRIORITY);  // 提高线程优先级，减少漏包
         interceptThread.start();
     }
 
@@ -372,7 +389,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             return -1;
         }
 
-        // 重置缓冲区位置
+        // 重置缓冲区：position=0, limit=capacity
         buffer.clear();
 
         int[] recvLen = new int[1];
@@ -381,24 +398,47 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         boolean success = instance.WinDivertRecv(
                 winDivertHandle,
                 buffer,
-                buffer.capacity(),
-                recvLen,      // pRecvLen 在 pAddr 之前
-                address
+                buffer.capacity(),  // 缓冲区最大容量
+                recvLen,            // 输出：实际接收的字节数
+                address             // 输出：数据包地址信息
         );
 
         if (!success) {
             int errorCode = Kernel32.INSTANCE.GetLastError();
-            // ERROR_IO_PENDING (997) 是正常情况，表示异步操作未完成
+            
+            // ERROR_IO_PENDING (997) 表示异步操作未完成，继续等待
+            // 这不是错误，但 WinDivertRecv 是阻塞调用，不应该返回这个错误
+            if (errorCode == 997) {
+                logger.debug("WinDivertRecv 返回 ERROR_IO_PENDING，继续等待");
+                return -1;
+            }
+            
+            // ERROR_NO_DATA (116) 表示没有更多数据，正常情况
+            if (errorCode == 116) {
+                return -1;
+            }
+            
             // ERROR_INVALID_HANDLE (6) 表示句柄无效
             if (errorCode == 6) {
                 logger.error("WinDivert 句柄无效！句柄值: {}",
                         winDivertHandle != null ? Pointer.nativeValue(winDivertHandle) : "null");
-            } else if (errorCode != 997) {
-                logger.warn("WinDivertRecv 失败 - 错误代码: {}", errorCode);
+            } else {
+                logger.error("WinDivertRecv 失败 - 错误代码: {}, 错误信息: {}", 
+                        errorCode, getWinDivertErrorMessage(errorCode));
             }
             return -1;
         }
 
+        // 验证接收长度
+        if (recvLen[0] <= 0) {
+            logger.warn("WinDivertRecv 返回无效长度: {}", recvLen[0]);
+            return -1;
+        }
+
+        // 设置 ByteBuffer 的 limit 为实际接收的数据长度
+        buffer.limit(recvLen[0]);
+        
+        logger.debug("WinDivertRecv 成功 - 接收长度: {}", recvLen[0]);
         return recvLen[0];
     }
 
@@ -406,52 +446,62 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
      * 处理数据包
      */
     private void handlePacket(ByteBuffer packet, WinDivertLibrary.WINDIVERT_ADDRESS address, int length) {
-        try {
-            // 解析 IP 头和 TCP 头
-            PacketInfo packetInfo = parsePacket(packet, length);
-
-            if (packetInfo == null) {
-                // 不是 TCP 包，直接转发
-                sendPacket(packet, address, length);
-                return;
-            }
-
-            // 获取进程ID：通过端口映射表查找
-            int processId = getProcessIdByPort(packetInfo.srcIp.getPort(), packetInfo.dstIp);
-            String appName = getProcessName(processId);
-            String appPath = getProcessPath(processId);
-
-            logger.debug("拦截到数据包：进程ID={}, 应用={}, 路径={}, URL={}",
-                    processId, appName, appPath, packetInfo.url);
-
-            // 使用规则匹配器判断是否需要代理
-            ProxyRule matchedRule = ruleMatcher.match(appName, appPath, packetInfo.url);
-
-            if (matchedRule != null && !JpcConstants.PROXY_DIRECT.equals(matchedRule.getProtocol())) {
-                // 需要代理
-                ProxyServerConfig proxyServer = findProxyServer(matchedRule.getProxyServerId());
-
-                if (proxyServer != null) {
-                    // 通过代理服务器转发
-                    forwardViaProxy(packetInfo, proxyServer, address);
-                    return;
-                }
-            }
-
-            // 不需要代理，直接转发
-            sendPacket(packet, address, length);
-
-        } catch (Exception e) {
-            logger.error("处理数据包失败", e);
-            // 出错时仍然转发数据包，避免断网
-            sendPacket(packet, address, length);
-        }
+        sendPacket(packet, address, length);
+//        try {
+//            // 保存原始状态，用于后续转发
+//            packet.mark();
+//
+//            // 解析 IP 头和 TCP 头
+//            PacketInfo packetInfo = parsePacket(packet, length);
+//
+//            if (packetInfo == null) {
+//                // 不是 TCP 包，直接转发
+//                // 重置到标记位置
+//                sendPacket(packet, address, length);
+//                return;
+//            }
+//
+//            // 获取进程ID：通过端口映射表查找
+//            int processId = getProcessIdByPort(packetInfo.srcIp.getPort(), packetInfo.dstIp);
+//            String appName = getProcessName(processId);
+//            String appPath = getProcessPath(processId);
+//
+//            logger.debug("拦截到数据包：进程ID={}, 应用={}, 路径={}, URL={}",
+//                    processId, appName, appPath, packetInfo.url);
+//
+//            // 使用规则匹配器判断是否需要代理
+//            ProxyRule matchedRule = ruleMatcher.match(appName, appPath, packetInfo.url);
+//
+//            if (matchedRule != null && !JpcConstants.PROXY_DIRECT.equals(matchedRule.getProtocol())) {
+//                // 需要代理
+//                ProxyServerConfig proxyServer = findProxyServer(matchedRule.getProxyServerId());
+//
+//                if (proxyServer != null) {
+//                    // 通过代理服务器转发
+//                    forwardViaProxy(packetInfo, proxyServer, address);
+//                    return;
+//                }
+//            }
+//
+//            // 不需要代理，直接转发
+//            // 重置到标记位置
+//            sendPacket(packet, address, length);
+//
+//        } catch (Exception e) {
+//            logger.error("处理数据包失败", e);
+//            // 出错时仍然转发数据包，避免断网
+//            // 重置到起始位置以确保发送完整数据包
+//            sendPacket(packet, address, length);
+//        }
     }
 
     /**
      * 解析数据包
      */
     private PacketInfo parsePacket(ByteBuffer packet, int length) throws UnknownHostException {
+        // 保存当前位置
+        int originalPosition = packet.position();
+        
         // 简化的 IP/TCP 解析
         if (length < 40) { // 最小 IP + TCP 头
             return null;
@@ -500,6 +550,9 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             info.url = extractHttpUrl(packet, tcpPayloadStart, length, dstPort, info.dstIp);
         }
 
+        // 恢复原始位置
+        packet.position(originalPosition);
+        
         return info;
     }
     
@@ -650,14 +703,50 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
      * 发送数据包（重新注入网络栈）
      */
     private void sendPacket(ByteBuffer packet, WinDivertLibrary.WINDIVERT_ADDRESS address, int length) {
+        // 检查句柄是否有效
+        if (winDivertHandle == null) {
+            logger.error("WinDivert 句柄为空，无法发送数据包");
+            return;
+        }
+
+        // 验证长度参数
+        if (length <= 0 || length > packet.capacity()) {
+            logger.error("无效的数据包长度: {}", length);
+            return;
+        }
         int[] sendLen = new int[1];
-        instance.WinDivertSend(
+        boolean success = instance.WinDivertSend(
                 winDivertHandle,
                 packet,
                 length,
-                address,
-                sendLen
+                sendLen,
+                address
         );
+
+        if (!success) {
+            int errorCode = Kernel32.INSTANCE.GetLastError();
+            logger.error("WinDivertSend 失败 - 错误代码: {}, 错误信息: {}, 发送长度: {}, 数据包长度: {}", 
+                    errorCode, getWinDivertErrorMessage(errorCode), sendLen[0], length);
+            
+            // 如果是无效句柄错误，记录详细信息
+            if (errorCode == 6) {
+                logger.error("WinDivert 句柄无效！句柄值: {}",
+                        Pointer.nativeValue(winDivertHandle));
+            }
+        } else {
+            // 验证发送长度
+            if (sendLen[0] != length) {
+                logger.warn("WinDivertSend 发送长度不匹配 - 期望: {}, 实际: {}, 差值: {}", 
+                        length, sendLen[0], length - sendLen[0]);
+                
+                // 如果发送长度小于期望长度，可能是数据包被截断
+                if (sendLen[0] < length) {
+                    logger.error("数据包可能被截断！这可能导致网络连接问题");
+                }
+            } else {
+                logger.debug("WinDivertSend 成功 - 发送长度: {}", sendLen[0]);
+            }
+        }
     }
 
     /**

@@ -45,7 +45,7 @@ public class RuleMatcher {
      * @return 匹配的规则，如果没有匹配则返回 null
      */
     public ProxyRule matchByAppName(String appName) {
-        if (rules == null || appName == null) {
+        if (rules == null || appName == null || appName.trim().isEmpty()) {
             return null;
         }
         
@@ -79,7 +79,7 @@ public class RuleMatcher {
      * @return 匹配的规则
      */
     public ProxyRule matchByAppPath(String appPath) {
-        if (rules == null || appPath == null) {
+        if (rules == null || appPath == null || appPath.trim().isEmpty()) {
             return null;
         }
         
@@ -103,7 +103,7 @@ public class RuleMatcher {
      * @return 匹配的规则
      */
     public ProxyRule matchByDomain(String domain) {
-        if (rules == null || domain == null) {
+        if (rules == null || domain == null || domain.trim().isEmpty()) {
             return null;
         }
         
@@ -135,7 +135,7 @@ public class RuleMatcher {
      * @return 匹配的规则
      */
     public ProxyRule matchByUrl(String url) {
-        if (rules == null || url == null) {
+        if (rules == null || url == null || url.trim().isEmpty()) {
             return null;
         }
         
@@ -167,31 +167,35 @@ public class RuleMatcher {
      */
     public ProxyRule match(String appName, String appPath, String url) {
         // 1. 优先匹配应用路径
-        ProxyRule rule = matchByAppPath(appPath);
-        if (rule != null) {
-            return rule;
+        if (appPath != null && !appPath.trim().isEmpty()) {
+            ProxyRule rule = matchByAppPath(appPath);
+            if (rule != null) {
+                return rule;
+            }
         }
         
         // 2. 匹配应用名称
-        rule = matchByAppName(appName);
-        if (rule != null) {
-            return rule;
+        if (appName != null && !appName.trim().isEmpty()) {
+            ProxyRule rule = matchByAppName(appName);
+            if (rule != null) {
+                return rule;
+            }
         }
         
         // 3. 匹配 URL
-        if (url != null) {
-            rule = matchByUrl(url);
+        if (url != null && !url.trim().isEmpty()) {
+            ProxyRule rule = matchByUrl(url);
             if (rule != null) {
                 return rule;
             }
         }
         
         // 4. 匹配域名（从 URL 中提取）
-        if (url != null) {
+        if (url != null && !url.trim().isEmpty()) {
             try {
                 String domain = extractDomain(url);
-                if (domain != null) {
-                    rule = matchByDomain(domain);
+                if (domain != null && !domain.trim().isEmpty()) {
+                    ProxyRule rule = matchByDomain(domain);
                     if (rule != null) {
                         return rule;
                     }

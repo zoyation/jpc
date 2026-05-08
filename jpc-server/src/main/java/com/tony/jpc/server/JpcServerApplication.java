@@ -186,9 +186,7 @@ public class JpcServerApplication {
         JpcServerApplication app = new JpcServerApplication();
 
         // 添加关闭钩子
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            app.shutdown();
-        }));
+        Runtime.getRuntime().addShutdownHook(new Thread(app::shutdown));
 
         // 启动应用
         app.start();
