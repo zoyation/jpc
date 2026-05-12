@@ -300,7 +300,7 @@ const testProxy = async () => {
     return
   }
   
-  const testUrl = form.value.testAddress || 'https://www.baidu.com'
+  const testAddress = form.value.testAddress || 'https://www.baidu.com'
   
   testing.value = true
   try {
@@ -315,14 +315,12 @@ const testProxy = async () => {
       userId: form.value.userId || '',
       socks4a: form.value.socks4a,
       connectTimeout: form.value.connectTimeout || 10000,
-      readTimeout: form.value.readTimeout || 30000
+      readTimeout: form.value.readTimeout || 30000,
+      testAddress: testAddress
     }
     
     // 调用后端测试接口
-    const res = await testProxyConnection({
-      ...proxyConfig,
-      testUrl: testUrl
-    })
+    const res = await testProxyConnection(proxyConfig)
     
     if (res.success) {
       ElMessage.success({

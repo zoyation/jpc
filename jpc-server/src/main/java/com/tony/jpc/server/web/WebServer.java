@@ -244,10 +244,10 @@ public class WebServer {
 
                 JsonObject requestBody = new JsonObject(body);
                 ProxyServerConfig proxyConfig = JsonUtil.fromJson(body, ProxyServerConfig.class);
-                String testUrl = requestBody.getString("testUrl", "https://www.baidu.com");
+                String testAddress = requestBody.getString("testAddress", "https://www.baidu.com");
 
                 // 异步测试代理连接
-                testProxyConnection(proxyConfig, testUrl).onComplete(result -> {
+                testProxyConnection(proxyConfig, testAddress).onComplete(result -> {
                     JsonObject response = new JsonObject();
                     if (result.succeeded()) {
                         response.put("success", true);
@@ -387,14 +387,14 @@ public class WebServer {
     /**
      * 测试代理连接
      */
-    private Future<Map<String, Object>> testProxyConnection(ProxyServerConfig proxyConfig, String testUrl) {
+    private Future<Map<String, Object>> testProxyConnection(ProxyServerConfig proxyConfig, String testAddress) {
         return vertx.executeBlocking(() -> {
             try {
                 long startTime = System.currentTimeMillis();
                 // 使用 ProxyClient 进行测试
                 com.tony.jpc.core.proxy.ProxyClient proxyClient = new com.tony.jpc.core.proxy.ProxyClient(proxyConfig);
-                // 解析测试 URL
-                java.net.URL url = new java.net.URL(testUrl);
+                // 解析测试地址
+                java.net.URL url = new java.net.URL(testAddress);
                 String host = url.getHost();
                 int port = url.getPort() != -1 ? url.getPort() : (url.getProtocol().equals("https") ? 443 : 80);
 
@@ -410,7 +410,7 @@ public class WebServer {
 
                 Map<String, Object> result = new HashMap<>();
                 result.put("responseTime", responseTime);
-                result.put("testUrl", testUrl);
+                result.put("testAddress", testAddress);
                 result.put("proxyServer", proxyConfig.getHost() + ":" + proxyConfig.getPort());
                 result.put("protocol", proxyConfig.getProtocol());
                 return result;

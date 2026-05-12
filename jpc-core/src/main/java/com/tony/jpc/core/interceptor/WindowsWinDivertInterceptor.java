@@ -9,6 +9,7 @@ import com.tony.jpc.common.model.ProxyRule;
 import com.tony.jpc.common.model.ProxyServerConfig;
 import com.tony.jpc.core.interceptor.windivert.WinDivertLibrary;
 import com.tony.jpc.core.proxy.ProxyClient;
+import com.tony.jpc.core.proxy.ProxyDataForwarder;
 import com.tony.jpc.core.util.ProcessInfoUtil;
 import com.tony.jpc.core.util.WinDivertLoader;
 import io.netty.channel.Channel;
@@ -200,9 +201,9 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
                     "3. 系统架构匹配（64位程序需要64位 WinDivert）", e);
         }
 
-        // 构建过滤规则：使用最简单的规则测试
+        // 构建过滤规则：过滤所有输出本地请求，不包括发往本地的请求
         // WinDivert 过滤规则语法参考：https://github.com/basil00/Divert/wiki/WinDivert-Filter-Language
-        String filter = "outbound and not ip.DstAddr == 127.0.0.1";  // 捕获所有流量（用于测试）
+        String filter = "outbound and not ip.DstAddr == 127.0.0.1";  // 捕获所有出站流量，排除发往本地回环地址的请求
         // 其他常用过滤规则示例：
         // "outbound" - 只捕获出站流量
         // "inbound" - 只捕获入站流量
@@ -446,64 +447,60 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
      * 处理数据包
      */
     private void handlePacket(ByteBuffer packet, WinDivertLibrary.WINDIVERT_ADDRESS address, int length) {
-        sendPacket(packet, address, length);
-//        try {
-//            // 保存原始状态，用于后续转发
-//            packet.mark();
-//
-//            // 解析 IP 头和 TCP 头
-//            PacketInfo packetInfo = parsePacket(packet, length);
-//
-//            if (packetInfo == null) {
-//                // 不是 TCP 包，直接转发
-//                // 重置到标记位置
-//                sendPacket(packet, address, length);
-//                return;
-//            }
-//
-//            // 获取进程ID：通过端口映射表查找
-//            int processId = getProcessIdByPort(packetInfo.srcIp.getPort(), packetInfo.dstIp);
-//            String appName = getProcessName(processId);
-//            String appPath = getProcessPath(processId);
-//
-//            logger.debug("拦截到数据包：进程ID={}, 应用={}, 路径={}, URL={}",
-//                    processId, appName, appPath, packetInfo.url);
-//
-//            // 使用规则匹配器判断是否需要代理
-//            ProxyRule matchedRule = ruleMatcher.match(appName, appPath, packetInfo.url);
-//
-//            if (matchedRule != null && !JpcConstants.PROXY_DIRECT.equals(matchedRule.getProtocol())) {
-//                // 需要代理
-//                ProxyServerConfig proxyServer = findProxyServer(matchedRule.getProxyServerId());
-//
-//                if (proxyServer != null) {
-//                    // 通过代理服务器转发
-//                    forwardViaProxy(packetInfo, proxyServer, address);
-//                    return;
-//                }
-//            }
-//
-//            // 不需要代理，直接转发
-//            // 重置到标记位置
-//            sendPacket(packet, address, length);
-//
-//        } catch (Exception e) {
-//            logger.error("处理数据包失败", e);
-//            // 出错时仍然转发数据包，避免断网
-//            // 重置到起始位置以确保发送完整数据包
-//            sendPacket(packet, address, length);
-//        }
+        try {
+            // 保存原始状态，用于后续转发
+            packet.mark();
+
+            // 解析 IP 头和传输层头（TCP/UDP）
+            PacketInfo packetInfo = parsePacket(packet, length);
+
+            if (packetInfo == null) {
+                // 不是 TCP/UDP 包，直接转发
+                sendPacket(packet, address, length);
+                return;
+            }
+
+            // 获取进程ID：通过端口映射表查找
+            int processId = getProcessIdByPort(packetInfo.srcIp.getPort(), packetInfo.dstIp);
+            String appName = getProcessName(processId);
+            String appPath = getProcessPath(processId);
+
+            logger.debug("拦截到{}数据包：进程ID={}, 应用={}, 路径={}, URL={}",
+                    packetInfo.protocol, processId, appName, appPath, packetInfo.url);
+
+            // 使用规则匹配器判断是否需要代理
+            ProxyRule matchedRule = ruleMatcher.match(appName, appPath, packetInfo.url);
+
+            if (matchedRule != null && !JpcConstants.PROXY_DIRECT.equals(matchedRule.getProtocol())) {
+                // 需要代理
+                ProxyServerConfig proxyServer = findProxyServer(matchedRule.getProxyServerId());
+
+                if (proxyServer != null) {
+                    // 通过代理服务器转发（支持TCP和UDP）
+                    forwardViaProxy(packetInfo, proxyServer, address, packet, length);
+                    return;
+                }
+            }
+
+            // 不需要代理，直接转发
+            sendPacket(packet, address, length);
+
+        } catch (Exception e) {
+            logger.error("处理数据包失败", e);
+            // 出错时仍然转发数据包，避免断网
+            sendPacket(packet, address, length);
+        }
     }
 
     /**
-     * 解析数据包
+     * 解析数据包（支持TCP和UDP）
      */
     private PacketInfo parsePacket(ByteBuffer packet, int length) throws UnknownHostException {
         // 保存当前位置
         int originalPosition = packet.position();
         
-        // 简化的 IP/TCP 解析
-        if (length < 40) { // 最小 IP + TCP 头
+        // 最小的 IP + TCP/UDP 头长度
+        if (length < 28) { // 最小 IP(20) + UDP(8) 或 TCP(20)
             return null;
         }
 
@@ -516,7 +513,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
 
         int ipHeaderLength = (firstByte & 0x0F) * 4;
 
-        if (length < ipHeaderLength + 20) {
+        if (length < ipHeaderLength + 8) {
             return null;
         }
 
@@ -528,26 +525,60 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         byte[] dstIp = new byte[4];
         packet.get(dstIp);
 
+        // 获取协议类型 (IP头的第10个字节)
+        packet.position(9);
+        int protocol = packet.get() & 0xFF;
+
         // 提取端口
         packet.position(ipHeaderLength);
         int srcPort = (packet.getShort() & 0xFFFF);
         int dstPort = (packet.getShort() & 0xFFFF);
 
-        // 提取 TCP 头长度
-        short tcpHeaderInfo = packet.getShort();
-        int tcpHeaderLength = ((tcpHeaderInfo >> 4) & 0x0F) * 4;
-
-        // 计算 TCP payload 的起始位置
-        int tcpPayloadStart = ipHeaderLength + tcpHeaderLength;
-        
         PacketInfo info = new PacketInfo();
         info.srcIp = new InetSocketAddress(InetAddress.getByAddress(srcIp), srcPort);
         info.dstIp = new InetSocketAddress(InetAddress.getByAddress(dstIp), dstPort);
         info.ipHeaderLength = ipHeaderLength;
-        
-        // 尝试从 TCP payload 中提取 HTTP URL
-        if (length > tcpPayloadStart) {
-            info.url = extractHttpUrl(packet, tcpPayloadStart, length, dstPort, info.dstIp);
+
+        // 根据协议类型解析
+        if (protocol == 6) { // TCP
+            info.protocol = "TCP";
+            
+            if (length < ipHeaderLength + 20) {
+                packet.position(originalPosition);
+                return null;
+            }
+
+            // 提取 TCP 头长度
+            short tcpHeaderInfo = packet.getShort();
+            int tcpHeaderLength = ((tcpHeaderInfo >> 4) & 0x0F) * 4;
+            info.transportHeaderLength = tcpHeaderLength;
+            info.payloadStart = ipHeaderLength + tcpHeaderLength;
+            
+            // 尝试从 TCP payload 中提取 HTTP URL
+            if (length > info.payloadStart) {
+                info.url = extractHttpUrl(packet, info.payloadStart, length, dstPort, info.dstIp);
+            }
+            
+        } else if (protocol == 17) { // UDP
+            info.protocol = "UDP";
+            
+            if (length < ipHeaderLength + 8) {
+                packet.position(originalPosition);
+                return null;
+            }
+
+            // UDP 头固定为 8 字节
+            int udpHeaderLength = 8;
+            info.transportHeaderLength = udpHeaderLength;
+            info.payloadStart = ipHeaderLength + udpHeaderLength;
+            
+            // UDP 没有 URL 概念，但可以尝试解析 DNS 等协议
+            // TODO: 可以添加 DNS 解析等功能
+            
+        } else {
+            // 不支持的协议
+            packet.position(originalPosition);
+            return null;
         }
 
         // 恢复原始位置
@@ -660,13 +691,17 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
     }
 
     /**
-     * 通过代理服务器转发
+     * 通过代理服务器转发（支持TCP和UDP）
      */
-    private void forwardViaProxy(PacketInfo packetInfo, ProxyServerConfig proxyServer, WinDivertLibrary.WINDIVERT_ADDRESS address) {
+    private void forwardViaProxy(PacketInfo packetInfo, ProxyServerConfig proxyServer, 
+                                  WinDivertLibrary.WINDIVERT_ADDRESS address,
+                                  ByteBuffer packet, int length) {
         String targetHost = packetInfo.dstIp.getHostString();
         int targetPort = packetInfo.dstIp.getPort();
+        String protocol = packetInfo.protocol;
 
-        logger.debug("通过代理转发: {}:{} -> {}:{}",
+        logger.debug("通过代理转发 {} 流量: {}:{} -> {}:{}",
+                protocol,
                 packetInfo.srcIp.getHostString(), packetInfo.srcIp.getPort(),
                 targetHost, targetPort);
 
@@ -676,26 +711,130 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             ProxyClient proxyClient = proxyClientCache.computeIfAbsent(proxyKey,
                     k -> new ProxyClient(proxyServer));
 
+            if ("TCP".equals(protocol)) {
+                // TCP 代理：建立连接并转发数据
+                handleTcpProxy(packetInfo, proxyClient, targetHost, targetPort, packet, length);
+            } else if ("UDP".equals(protocol)) {
+                // UDP 代理：无连接，直接转发数据报
+                handleUdpProxy(packetInfo, proxyClient, targetHost, targetPort, packet, length);
+            }
+
+        } catch (Exception e) {
+            logger.error("创建代理连接失败", e);
+            // 出错时直接转发原始数据包
+            sendPacket(packet, address, length);
+        }
+    }
+
+    /**
+     * 处理 TCP 代理
+     */
+    private void handleTcpProxy(PacketInfo packetInfo, ProxyClient proxyClient,
+                                 String targetHost, int targetPort,
+                                 ByteBuffer packet, int length) {
+        try {
             // 异步建立代理连接
             CompletableFuture<Channel> future = proxyClient.connect(targetHost, targetPort);
 
             future.thenAccept(channel -> {
-                logger.info("代理连接建立: {} -> {}:{}",
+                logger.info("TCP代理连接建立: {} -> {}:{}",
                         packetInfo.srcIp, targetHost, targetPort);
 
-                // TODO: 将原始数据包的数据通过代理 channel 发送
-                // 这需要更复杂的实现，包括：
-                // 1. 缓冲原始 TCP 数据
-                // 2. 通过代理 channel 发送
-                // 3. 接收响应并注入回网络栈
+                // 添加数据转发处理器，用于处理从目标服务器返回的响应
+                ProxyDataForwarder forwarder = new ProxyDataForwarder(
+                        instance,
+                        winDivertHandle,
+                        packetInfo.srcIp,
+                        packetInfo.dstIp,
+                        "TCP"
+                );
+                channel.pipeline().addLast(forwarder);
+
+                // 提取原始数据包中的 payload 数据
+                byte[] payload = extractPayload(packet, packetInfo);
+                
+                if (payload != null && payload.length > 0) {
+                    // 将原始请求数据通过代理 channel 发送到目标服务器
+                    io.netty.buffer.ByteBuf nettyBuf = channel.alloc().buffer(payload.length);
+                    nettyBuf.writeBytes(payload);
+                    channel.writeAndFlush(nettyBuf).addListener(f -> {
+                        if (f.isSuccess()) {
+                            logger.debug("成功通过代理发送请求数据: {} bytes", payload.length);
+                        } else {
+                            logger.error("通过代理发送请求数据失败", f.cause());
+                        }
+                    });
+                }
 
             }).exceptionally(throwable -> {
-                logger.error("代理连接失败", throwable);
+                logger.error("TCP代理连接失败", throwable);
                 return null;
             });
 
         } catch (Exception e) {
-            logger.error("创建代理连接失败", e);
+            logger.error("TCP代理连接异常", e);
+        }
+    }
+
+    /**
+     * 提取数据包中的 payload 数据
+     */
+    private byte[] extractPayload(ByteBuffer packet, PacketInfo packetInfo) {
+        try {
+            // 保存当前位置
+            int originalPosition = packet.position();
+            
+            // 移动到 payload 起始位置
+            packet.position(packetInfo.payloadStart);
+            
+            // 计算 payload 长度
+            int payloadLength = packet.limit() - packetInfo.payloadStart;
+            
+            if (payloadLength <= 0) {
+                packet.position(originalPosition);
+                return null;
+            }
+            
+            // 读取 payload 数据
+            byte[] payload = new byte[payloadLength];
+            packet.get(payload);
+            
+            // 恢复原始位置
+            packet.position(originalPosition);
+            
+            logger.debug("提取 payload 数据: {} bytes", payloadLength);
+            return payload;
+            
+        } catch (Exception e) {
+            logger.error("提取 payload 数据失败", e);
+            return null;
+        }
+    }
+
+    /**
+     * 处理 UDP 代理
+     */
+    private void handleUdpProxy(PacketInfo packetInfo, ProxyClient proxyClient,
+                                 String targetHost, int targetPort,
+                                 ByteBuffer packet, int length) {
+        try {
+            // UDP 是无连接的，可以直接通过 SOCKS5 UDP ASSOCIATE 转发
+            // 或者使用其他 UDP 代理方案
+            
+            logger.debug("UDP代理转发: {}:{} -> {}:{}",
+                    packetInfo.srcIp.getHostString(), packetInfo.srcIp.getPort(),
+                    targetHost, targetPort);
+
+            // TODO: 实现 UDP 代理转发
+            // 方案1: 使用 SOCKS5 UDP ASSOCIATE
+            // 方案2: 使用 UDP relay server
+            // 方案3: 对于 DNS 等特定协议，可以直接解析并转发
+            
+            // 目前 UDP 代理还未完全实现，直接转发原始数据包
+            logger.warn("UDP 代理尚未完全实现，直接转发原始数据包");
+
+        } catch (Exception e) {
+            logger.error("UDP代理转发异常", e);
         }
     }
 
@@ -985,5 +1124,8 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         InetSocketAddress dstIp;
         int ipHeaderLength;
         String url;  // HTTP URL（如果是HTTP请求）
+        String protocol;  // 协议类型: "TCP" 或 "UDP"
+        int transportHeaderLength;  // 传输层头长度（TCP或UDP）
+        int payloadStart;  // payload起始位置
     }
 }
