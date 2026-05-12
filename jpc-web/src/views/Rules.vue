@@ -10,24 +10,39 @@
     
     <el-card>
       <el-table :data="rules" stripe style="width: 100%">
-        <el-table-column prop="appName" label="应用名称" width="180" />
-        <el-table-column prop="appPath" label="应用路径" width="250" />
-        <el-table-column prop="protocol" label="代理协议" width="100">
+        <el-table-column prop="appName" label="应用名称" min-width="120" />
+        <el-table-column prop="appPath" label="应用路径" min-width="150" show-overflow-tooltip />
+        <el-table-column label="操作类型" width="90">
           <template #default="{ row }">
-            <el-tag :type="getProtocolType(row.protocol)">{{ row.protocol }}</el-tag>
+            <el-tag v-if="row.action === 'DIRECT'" type="info" size="small">直连</el-tag>
+            <el-tag v-else-if="row.action === 'BLOCK'" type="danger" size="small">终止</el-tag>
+            <el-tag v-else-if="row.action === 'PROXY'" type="success" size="small">代理</el-tag>
+            <el-tag v-else type="info" size="small">{{ row.action }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="domainPattern" label="域名模式" width="180" />
-        <el-table-column prop="enabled" label="状态" width="100">
+        <el-table-column prop="targetHosts" label="目标地址" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="targetPorts" label="目标端口" width="120">
           <template #default="{ row }">
-            <el-tag :type="row.enabled ? 'success' : 'danger'">
+            {{ row.targetPorts || '所有' }}
+          </template>
+        </el-table-column>
+        <el-table-column label="代理服务器" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span v-if="row.action === 'PROXY' && row.proxyServerIndex !== undefined && row.proxyServerIndex !== -1">
+              {{ getProxyServerName(row.proxyServerIndex) }}
+            </span>
+            <span v-else>-</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="description" label="描述" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="enabled" label="状态" width="70">
+          <template #default="{ row }">
+            <el-tag :type="row.enabled ? 'success' : 'danger'" size="small">
               {{ row.enabled ? '启用' : '禁用' }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="priority" label="优先级" width="80" />
-        <el-table-column prop="description" label="描述" />
-        <el-table-column label="操作" width="200">
+        <el-table-column label="操作" width="280" fixed="right">
           <template #default="{ row, $index }">
             <el-button 
               type="primary" 
@@ -35,6 +50,24 @@
               @click="editRule($index)"
             >
               编辑
+            </el-button>
+            <el-button 
+              v-if="$index > 0"
+              type="warning" 
+              size="small" 
+              @click="moveRuleUp($index)"
+            >
+              <el-icon><ArrowUp /></el-icon>
+              上移
+            </el-button>
+            <el-button 
+              v-if="$index < rules.length - 1"
+              type="warning" 
+              size="small" 
+              @click="moveRuleDown($index)"
+            >
+              <el-icon><ArrowDown /></el-icon>
+              下移
             </el-button>
             <el-button 
               type="danger" 
@@ -61,23 +94,59 @@
         <el-form-item label="应用路径">
           <el-input v-model="form.appPath" placeholder="可选，用于精确匹配" />
         </el-form-item>
-        <el-form-item label="代理协议" required>
+        <el-form-item label="操作类型" required>
+          <el-radio-group v-model="form.action">
+            <el-radio value="DIRECT">直连</el-radio>
+            <el-radio value="BLOCK">终止</el-radio>
+            <el-radio value="PROXY">代理服务器</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="form.action === 'PROXY'" label="代理协议" required>
           <el-select v-model="form.protocol" style="width: 100%;">
             <el-option label="SOCKS5" value="SOCKS5" />
             <el-option label="SOCKS4" value="SOCKS4" />
             <el-option label="HTTP" value="HTTP" />
             <el-option label="HTTPS" value="HTTPS" />
-            <el-option label="直连" value="DIRECT" />
           </el-select>
         </el-form-item>
-        <el-form-item label="域名模式">
-          <el-input v-model="form.domainPattern" placeholder="支持通配符，如：*.google.com" />
+        <el-form-item v-if="form.action === 'PROXY'" label="代理服务器" required>
+          <el-select
+             v-if="proxyServers.length > 0"
+            v-model="form.proxyServerIndex" 
+            placeholder="请选择代理服务器" 
+            clearable 
+            style="width: 100%;">
+            <el-option
+              v-for="(server, index) in proxyServers" 
+              :key="index" 
+              :label="`${server.host}:${server.port} (${server.protocol})${server.remark ? ' - ' + server.remark : ''}`" 
+              :value="index"
+            />
+          </el-select>
+          <el-alert
+              v-if="proxyServers.length === 0"
+              title="请先添加代理服务器"
+              type="warning"
+              description='在“代理服务器管理”页面添加代理服务器后，再来配置规则。'
+              :closable="false"
+              style="margin-bottom: 20px;"
+          />
         </el-form-item>
-        <el-form-item label="URL 模式">
-          <el-input v-model="form.urlPattern" placeholder="可选" />
+        <el-form-item label="目标地址">
+          <el-input v-model="form.targetHosts" placeholder="支持IP、域名及通配符，如：192.168.1.* 或 *.google.com" />
+          <div style="color: #909399; font-size: 12px; margin-top: 5px;">
+            支持IP地址、域名及通配符匹配，例如：192.168.1.*、*.example.com、10.0.0.1
+          </div>
         </el-form-item>
-        <el-form-item label="优先级">
-          <el-input-number v-model="form.priority" :min="1" :max="999" style="width: 100%;" />
+        <el-form-item label="目标端口">
+          <el-input 
+            v-model="form.targetPorts" 
+            placeholder="例如：80 或 8000-9000 或 80,443,8000-9000"
+            clearable
+          />
+          <div style="color: #909399; font-size: 12px; margin-top: 5px;">
+            留空或输入 0 表示所有端口；单个端口：80；端口范围：8000-9000；组合：80,443,8000-9000
+          </div>
         </el-form-item>
         <el-form-item label="描述">
           <el-input v-model="form.description" type="textarea" :rows="2" />
@@ -97,20 +166,23 @@
 
 <script setup>
 import { ref, onMounted } from 'vue'
+import { ArrowUp, ArrowDown } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getRules, addRule, updateRule, deleteRule } from '@/api'
+import { getRules, addRule, updateRule, deleteRule, getProxyServers } from '@/api'
 
 const rules = ref([])
+const proxyServers = ref([])
 const dialogVisible = ref(false)
 const isEdit = ref(false)
 const editingIndex = ref(-1)
 const form = ref({
   appName: '',
   appPath: '',
+  action: 'PROXY',
   protocol: 'SOCKS5',
-  domainPattern: '',
-  urlPattern: '',
-  priority: 100,
+  proxyServerIndex: -1,
+  targetHosts: '',
+  targetPorts: '',
   description: '',
   enabled: true
 })
@@ -128,17 +200,32 @@ const loadRules = async () => {
   }
 }
 
+// 加载代理服务器列表
+const loadProxyServers = async () => {
+  try {
+    const res = await getProxyServers()
+    if (res.success) {
+      proxyServers.value = res.data || []
+    }
+  } catch (error) {
+    console.error('加载代理服务器失败:', error)
+  }
+}
+
 // 显示添加对话框
 const showAddDialog = () => {
   isEdit.value = false
   editingIndex.value = -1
+  // 如果有代理服务器，默认选中第一个
+  const defaultProxyIndex = proxyServers.value.length > 0 ? 0 : -1
   form.value = {
     appName: '',
     appPath: '',
+    action: 'PROXY',
     protocol: 'SOCKS5',
-    domainPattern: '',
-    urlPattern: '',
-    priority: 100,
+    proxyServerIndex: defaultProxyIndex,
+    targetHosts: '',
+    targetPorts: '',
     description: '',
     enabled: true
   }
@@ -149,7 +236,18 @@ const showAddDialog = () => {
 const editRule = (index) => {
   isEdit.value = true
   editingIndex.value = index
-  form.value = { ...rules.value[index] }
+  const rule = rules.value[index]
+  form.value = {
+    appName: rule.appName || '',
+    appPath: rule.appPath || '',
+    action: rule.action || 'PROXY',
+    protocol: rule.protocol || 'SOCKS5',
+    proxyServerIndex: rule.proxyServerIndex !== undefined ? rule.proxyServerIndex : -1,
+    targetHosts: rule.targetHosts || '',
+    targetPorts: rule.targetPorts || '',
+    description: rule.description || '',
+    enabled: rule.enabled !== undefined ? rule.enabled : true
+  }
   dialogVisible.value = true
 }
 
@@ -160,17 +258,37 @@ const submitForm = async () => {
     return
   }
   
+  // 如果选择了代理服务器类型，必须选择具体的代理服务器
+  if (form.value.action === 'PROXY' && (form.value.proxyServerIndex === -1 || form.value.proxyServerIndex === undefined)) {
+    ElMessage.warning('请选择代理服务器')
+    return
+  }
+  
   try {
+    // 构建提交数据
+    const ruleData = {
+      appName: form.value.appName,
+      appPath: form.value.appPath || '',
+      action: form.value.action,
+      protocol: form.value.protocol || '',
+      proxyServerIndex: form.value.action === 'PROXY' ? form.value.proxyServerIndex : -1,
+      targetHosts: form.value.targetHosts || '',
+      targetPorts: form.value.targetPorts || '',
+      description: form.value.description || '',
+      enabled: form.value.enabled
+    }
+    
     if (isEdit.value) {
-      await updateRule(form.value.id, form.value)
-      rules.value[editingIndex.value] = { ...form.value }
+      ruleData.id = form.value.id
+      await updateRule(form.value.id, ruleData)
+      rules.value[editingIndex.value] = { ...ruleData, id: form.value.id }
       ElMessage.success('更新成功')
     } else {
-      await addRule(form.value)
-      rules.value.push({ ...form.value })
+      await addRule(ruleData)
       ElMessage.success('添加成功')
     }
     dialogVisible.value = false
+    loadRules() // 重新加载列表
   } catch (error) {
     ElMessage.error('操作失败')
   }
@@ -195,6 +313,32 @@ const deleteRuleLocal = async (index) => {
   }
 }
 
+// 上移规则
+const moveRuleUp = async (index) => {
+  if (index === 0) return
+  
+  // 交换位置
+  const temp = rules.value[index]
+  rules.value[index] = rules.value[index - 1]
+  rules.value[index - 1] = temp
+  
+  // TODO: 调用后端 API 更新优先级
+  ElMessage.success('已上移')
+}
+
+// 下移规则
+const moveRuleDown = async (index) => {
+  if (index === rules.value.length - 1) return
+  
+  // 交换位置
+  const temp = rules.value[index]
+  rules.value[index] = rules.value[index + 1]
+  rules.value[index + 1] = temp
+  
+  // TODO: 调用后端 API 更新优先级
+  ElMessage.success('已下移')
+}
+
 // 获取协议类型标签样式
 const getProtocolType = (protocol) => {
   const types = {
@@ -207,8 +351,21 @@ const getProtocolType = (protocol) => {
   return types[protocol] || ''
 }
 
+// 根据索引获取代理服务器名称
+const getProxyServerName = (serverIndex) => {
+  if (serverIndex === -1 || serverIndex === undefined || serverIndex === null) {
+    return '-'
+  }
+  const server = proxyServers.value[serverIndex]
+  if (server) {
+    return `${server.host}:${server.port} (${server.protocol})`
+  }
+  return '未知服务器'
+}
+
 onMounted(() => {
   loadRules()
+  loadProxyServers()
 })
 </script>
 

@@ -17,6 +17,13 @@
             <el-tag :type="getProtocolType(row.protocol)">{{ row.protocol }}</el-tag>
           </template>
         </el-table-column>
+        <el-table-column prop="authEnabled" label="启用认证" width="100">
+          <template #default="{ row }">
+            <el-tag :type="row.authEnabled ? 'success' : 'info'">
+              {{ row.authEnabled ? '是' : '否' }}
+            </el-tag>
+          </template>
+        </el-table-column>
         <el-table-column prop="username" label="用户名" width="120" />
         <el-table-column prop="enabled" label="状态" width="100">
           <template #default="{ row }">
@@ -26,7 +33,7 @@
           </template>
         </el-table-column>
         <el-table-column prop="remark" label="备注" />
-        <el-table-column label="操作" width="300">
+        <el-table-column label="操作" width="400">
           <template #default="{ row, $index }">
             <el-button 
               type="primary" 
@@ -52,7 +59,15 @@
               当前默认
             </el-button>
             <el-button 
-              type="danger" 
+              type="info"
+              size="small"
+              @click="testServerConnection(row)"
+              :loading="testingIndex === $index"
+            >
+              测试连接
+            </el-button>
+            <el-button
+              type="danger"
               size="small" 
               @click="deleteServer($index)"
             >
@@ -129,6 +144,7 @@ const dialogVisible = ref(false)
 const isEdit = ref(false)
 const editingIndex = ref(-1)
 const defaultServerIndex = ref(-1)
+const testingIndex = ref(-1)
 const form = ref({
   host: '',
   port: 8080,
@@ -334,6 +350,43 @@ const testProxy = async () => {
     ElMessage.error('代理测试失败：' + (error.response?.data?.message || error.message))
   } finally {
     testing.value = false
+  }
+}
+
+// 测试列表中的代理连接
+const testServerConnection = async (server, index) => {
+  const testAddress = server.testAddress || 'https://www.baidu.com'
+
+  testingIndex.value = index
+  try {
+    const proxyConfig = {
+      host: server.host,
+      port: server.port,
+      protocol: server.protocol,
+      username: server.username || '',
+      password: server.password || '',
+      authEnabled: server.authEnabled,
+      userId: server.userId || '',
+      socks4a: server.socks4a,
+      connectTimeout: server.connectTimeout || 10000,
+      readTimeout: server.readTimeout || 30000,
+      testAddress: testAddress
+    }
+
+    const res = await testProxyConnection(proxyConfig)
+
+    if (res.success) {
+      ElMessage.success({
+        message: `代理 ${server.host}:${server.port} 测试成功！响应时间：${res.data.responseTime}ms`,
+        duration: 3000
+      })
+    } else {
+      ElMessage.error(`代理 ${server.host}:${server.port} 测试失败：${res.message}`)
+    }
+  } catch (error) {
+    ElMessage.error(`代理 ${server.host}:${server.port} 测试失败：` + (error.response?.data?.message || error.message))
+  } finally {
+    testingIndex.value = -1
   }
 }
 

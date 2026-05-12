@@ -23,7 +23,13 @@ public class ProxyRule {
     /** 应用路径（可选，用于精确匹配） */
     private String appPath;
     
-    /** 使用的代理服务器 ID */
+    /** 操作类型：DIRECT(直连), BLOCK(终止), PROXY(代理) */
+    private String action = "PROXY";
+    
+    /** 使用的代理服务器索引（对应代理服务器列表的索引） */
+    private Integer proxyServerIndex = -1;
+    
+    /** 使用的代理服务器 ID（已废弃，保留以兼容旧数据） */
     private String proxyServerId;
     
     /** 代理协议类型 */
@@ -35,11 +41,22 @@ public class ProxyRule {
     /** 规则描述 */
     private String description;
     
-    /** 匹配的域名模式（可选，支持通配符） */
-    private String domainPattern;
+    /** 匹配的目标地址模式（可选，支持IP、域名及通配符）
+     * 支持格式：
+     * - 单个IP/域名：192.168.1.100 或 www.example.com
+     * - 通配符：192.168.1.* 或 *.google.com
+     * - 多个组合：192.168.1.*,*.example.com,10.0.0.1
+     */
+    private String targetHosts;
     
-    /** 匹配的 URL 模式（可选） */
-    private String urlPattern;
+    /** 目标端口配置（可选）
+     * 支持格式：
+     * - 单个端口：80
+     * - 端口范围：8000-9000
+     * - 多个端口/范围组合：80,443,8000-9000
+     * - 空或"0"表示所有端口
+     */
+    private String targetPorts;
     
     /** 优先级（数字越小优先级越高） */
     private Integer priority = 100;
