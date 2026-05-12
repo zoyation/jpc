@@ -238,6 +238,7 @@ const editRule = (index) => {
   editingIndex.value = index
   const rule = rules.value[index]
   form.value = {
+    id: rule.id,
     appName: rule.appName || '',
     appPath: rule.appPath || '',
     action: rule.action || 'PROXY',
@@ -279,9 +280,11 @@ const submitForm = async () => {
     }
     
     if (isEdit.value) {
-      ruleData.id = form.value.id
+      if (!form.value.id) {
+        ElMessage.error('规则 ID 不存在')
+        return
+      }
       await updateRule(form.value.id, ruleData)
-      rules.value[editingIndex.value] = { ...ruleData, id: form.value.id }
       ElMessage.success('更新成功')
     } else {
       await addRule(ruleData)
@@ -290,6 +293,7 @@ const submitForm = async () => {
     dialogVisible.value = false
     loadRules() // 重新加载列表
   } catch (error) {
+    console.error('操作失败:', error)
     ElMessage.error('操作失败')
   }
 }
@@ -303,12 +307,20 @@ const deleteRuleLocal = async (index) => {
       type: 'warning'
     })
     
-    // TODO: 需要后端支持 ID
-    rules.value.splice(index, 1)
+    const rule = rules.value[index]
+    if (!rule.id) {
+      ElMessage.error('规则 ID 不存在')
+      return
+    }
+    
+    // 调用后端 API 删除
+    await deleteRule(rule.id)
     ElMessage.success('删除成功')
+    loadRules() // 重新加载列表
   } catch (error) {
     if (error !== 'cancel') {
       console.error('删除失败:', error)
+      ElMessage.error('删除失败')
     }
   }
 }
@@ -317,12 +329,19 @@ const deleteRuleLocal = async (index) => {
 const moveRuleUp = async (index) => {
   if (index === 0) return
   
+  const rule = rules.value[index]
+  if (!rule.id) {
+    ElMessage.error('规则 ID 不存在')
+    return
+  }
+  
   // 交换位置
   const temp = rules.value[index]
   rules.value[index] = rules.value[index - 1]
   rules.value[index - 1] = temp
   
-  // TODO: 调用后端 API 更新优先级
+  // 重新计算所有规则的优先级并更新到后端
+  await updateRulesPriority()
   ElMessage.success('已上移')
 }
 
@@ -330,13 +349,40 @@ const moveRuleUp = async (index) => {
 const moveRuleDown = async (index) => {
   if (index === rules.value.length - 1) return
   
+  const rule = rules.value[index]
+  if (!rule.id) {
+    ElMessage.error('规则 ID 不存在')
+    return
+  }
+  
   // 交换位置
   const temp = rules.value[index]
   rules.value[index] = rules.value[index + 1]
   rules.value[index + 1] = temp
   
-  // TODO: 调用后端 API 更新优先级
+  // 重新计算所有规则的优先级并更新到后端
+  await updateRulesPriority()
   ElMessage.success('已下移')
+}
+
+// 更新所有规则的优先级
+const updateRulesPriority = async () => {
+  try {
+    // 为每个规则分配新的优先级（索引 + 1）
+    const updatePromises = rules.value.map((rule, index) => {
+      if (rule.id) {
+        return updateRule(rule.id, { ...rule, priority: index + 1 })
+      }
+      return Promise.resolve()
+    })
+    
+    await Promise.all(updatePromises)
+  } catch (error) {
+    console.error('更新优先级失败:', error)
+    ElMessage.error('更新优先级失败')
+    // 重新加载列表以恢复正确顺序
+    loadRules()
+  }
 }
 
 // 获取协议类型标签样式
