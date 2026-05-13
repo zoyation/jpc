@@ -11,14 +11,14 @@ const routes = [
     component: () => import('@/views/Dashboard.vue')
   },
   {
-    path: '/proxy-servers',
-    name: 'ProxyServers',
+    path: '/proxy-config',
+    name: 'ProxyConfig',
     component: () => import('@/views/ProxyServers.vue')
   },
   {
-    path: '/rules',
-    name: 'Rules',
-    component: () => import('@/views/Rules.vue')
+    path: '/about',
+    name: 'About',
+    component: () => import('@/views/About.vue')
   }
 ]
 

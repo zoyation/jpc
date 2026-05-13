@@ -21,9 +21,6 @@ public class JpcConfig {
     @Builder.Default
     private Integer webPort = 8080;
     
-    /** 默认代理服务器 ID */
-    private String defaultProxyServerId;
-    
     /** 代理服务器列表 */
     @Builder.Default
     private List<ProxyServerConfig> proxyServers = new ArrayList<>();

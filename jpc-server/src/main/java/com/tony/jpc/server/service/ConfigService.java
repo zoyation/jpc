@@ -138,21 +138,6 @@ public class ConfigService {
         }
     }
     
-    /**
-     * 设置默认代理服务器
-     */
-    public boolean setDefaultProxyServer(String proxyServerId) {
-        config.setDefaultProxyServerId(proxyServerId);
-        try {
-            saveConfig();
-            logger.info("设置默认代理服务器：{}", proxyServerId);
-            return true;
-        } catch (IOException e) {
-            logger.error("保存配置失败", e);
-            return false;
-        }
-    }
-    
     // ==================== 代理规则管理 ====================
     
     /**

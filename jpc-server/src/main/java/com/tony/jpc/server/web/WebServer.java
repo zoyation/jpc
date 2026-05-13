@@ -220,17 +220,6 @@ public class WebServer {
                     .end(response.encodePrettily());
         });
 
-        // 设置默认代理服务器
-        router.post("/api/proxy-servers/:id/default").handler(ctx -> {
-            String id = ctx.pathParam("id");
-            boolean success = configService.setDefaultProxyServer(id);
-            JsonObject response = new JsonObject();
-            response.put("success", success);
-            ctx.response()
-                    .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
-                    .end(response.encodePrettily());
-        });
-
         // 测试代理连接
         router.post("/api/proxy-servers/test").handler(ctx -> {
             try {
@@ -416,8 +405,57 @@ public class WebServer {
                 return result;
             } catch (Exception e) {
                 logger.error("代理测试失败", e);
-                throw e;
+                // 创建带有详细中文错误信息的异常
+                String errorMessage = getDetailedErrorMessage(e, proxyConfig);
+                throw new RuntimeException(errorMessage, e);
             }
         }, false);
+    }
+
+    /**
+     * 获取详细的中文错误信息
+     */
+    private String getDetailedErrorMessage(Exception e, ProxyServerConfig proxyConfig) {
+        String originalMessage = e.getMessage();
+        Throwable cause = e.getCause();
+        
+        // 检查是否是连接被拒绝的错误
+        if (e instanceof java.net.ConnectException || 
+            (cause != null && cause instanceof java.net.ConnectException)) {
+            return "无法连接到代理服务器 " + proxyConfig.getHost() + ":" + proxyConfig.getPort() + "。\n" +
+                   "请检查您的网络连接，并确保代理服务器地址和端口正确。\n" +
+                   "此外，该错误可能表示代理服务器已关闭。";
+        }
+        
+        // 检查是否是超时错误
+        if (e instanceof java.util.concurrent.TimeoutException || 
+            (cause != null && cause instanceof java.util.concurrent.TimeoutException)) {
+            return "连接代理服务器 " + proxyConfig.getHost() + ":" + proxyConfig.getPort() + " 超时。\n" +
+                   "请检查网络连接是否正常，或尝试增加连接超时时间。";
+        }
+        
+        // 检查是否是未知主机错误
+        if (e instanceof java.net.UnknownHostException || 
+            (cause != null && cause instanceof java.net.UnknownHostException)) {
+            return "无法解析代理服务器主机名 " + proxyConfig.getHost() + "。\n" +
+                   "请检查主机地址是否正确，或确认DNS解析是否正常。";
+        }
+        
+        // 检查是否是SSL/TLS相关错误
+        if (e.getMessage() != null && (e.getMessage().contains("SSL") || e.getMessage().contains("TLS"))) {
+            return "与代理服务器 " + proxyConfig.getHost() + ":" + proxyConfig.getPort() + " 建立安全连接时出错。\n" +
+                   "请检查代理服务器的SSL/TLS配置是否正确。";
+        }
+        
+        // 检查是否是认证失败错误
+        if (e.getMessage() != null && (e.getMessage().contains("auth") || e.getMessage().contains("Auth") || 
+                                     e.getMessage().contains("authentication") || e.getMessage().contains("Authentication"))) {
+            return "代理服务器 " + proxyConfig.getHost() + ":" + proxyConfig.getPort() + " 认证失败。\n" +
+                   "请检查用户名和密码是否正确。";
+        }
+        
+        // 默认错误消息
+        return "代理测试失败: " + (originalMessage != null ? originalMessage : e.getClass().getSimpleName()) + "\n" +
+               "请检查代理服务器配置和网络连接。";
     }
 }

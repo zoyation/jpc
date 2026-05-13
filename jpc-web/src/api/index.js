@@ -42,14 +42,6 @@ export function deleteProxyServer(id) {
   })
 }
 
-// 设置默认代理服务器
-export function setDefaultProxyServer(id) {
-  return request({
-    url: `/proxy-servers/${id}/default`,
-    method: 'post'
-  })
-}
-
 // 测试代理连接
 export function testProxyConnection(data) {
   return request({

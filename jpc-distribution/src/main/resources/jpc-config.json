@@ -1,7 +1,6 @@
 {
   "proxyPort": 8888,
   "webPort": 8080,
-  "defaultProxyServerId": "",
   "enableSystemProxy": false,
   "proxyServers": [],
   "rules": [],
