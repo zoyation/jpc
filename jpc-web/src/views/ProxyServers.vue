@@ -183,11 +183,25 @@
             <el-option label="SOCKS4" value="SOCKS4" />
             <el-option label="HTTP" value="HTTP" />
             <el-option label="HTTPS" value="HTTPS" />
+            <el-option label="JRP_P2P" value="JRP_P2P" />
           </el-select>
         </el-form-item>
         <el-form-item label="启用认证">
-          <el-switch v-model="form.authEnabled" />
+          <el-switch v-model="form.authEnabled" :disabled="isJrpP2pProtocol" />
         </el-form-item>
+        <el-alert
+          v-if="isJrpP2pProtocol"
+          type="info"
+          :closable="false"
+          show-icon
+          style="margin-bottom: 15px; width: 100%; padding: 8px 12px;"
+        >
+          <template #default>
+            <span style="font-size: 13px; white-space: nowrap;">
+              JRP P2P 模式强制启用用户名密码认证，用于打洞身份验证。
+            </span>
+          </template>
+        </el-alert>
         <el-form-item v-if="shouldShowUsernameField" label="用户名/ID" required>
           <el-input v-model="form.username" :placeholder="getUsernamePlaceholder" style="width: 100%;" />
         </el-form-item>
@@ -468,6 +482,13 @@ const showAddServerDialog = () => {
   serverDialogVisible.value = true
 }
 
+// 监听协议变化，JRP_P2P 自动启用认证
+watch(() => form.value.protocol, (newProtocol) => {
+  if (newProtocol === 'JRP_P2P') {
+    form.value.authEnabled = true
+  }
+})
+
 // 从规则对话框中显示添加代理服务器对话框
 const showAddServerDialogFromRule = () => {
   // 记录当前是否在规则编辑模式下
@@ -529,14 +550,15 @@ const submitServerForm = async () => {
   }
   
   // 验证认证相关字段
-  if (form.value.authEnabled) {
+  if (form.value.authEnabled || isJrpP2pProtocol.value) {
     if (isSocks4Protocol.value && !form.value.username) {
       ElMessage.warning('SOCKS4代理启用认证时必须输入用户ID')
       return
     }
-    if ((form.value.protocol === 'SOCKS5' || form.value.protocol === 'HTTP' || form.value.protocol === 'HTTPS') && 
+    if ((form.value.protocol === 'SOCKS5' || form.value.protocol === 'HTTP' || 
+         form.value.protocol === 'HTTPS' || form.value.protocol === 'JRP_P2P') && 
         (!form.value.username || !form.value.password)) {
-      ElMessage.warning('SOCKS5/HTTP/HTTPS代理启用认证时必须输入用户名和密码')
+      ElMessage.warning(`${form.value.protocol}代理必须输入用户名和密码`)
       return
     }
   }
@@ -956,6 +978,11 @@ const isSocks4Protocol = computed(() => {
   return form.value.protocol === 'SOCKS4'
 })
 
+// 计算属性：是否为JRP P2P协议
+const isJrpP2pProtocol = computed(() => {
+  return form.value.protocol === 'JRP_P2P'
+})
+
 // 计算属性：是否应该显示用户名字段
 const shouldShowUsernameField = computed(() => {
   if (!form.value.authEnabled) return false
@@ -966,7 +993,7 @@ const shouldShowUsernameField = computed(() => {
 // 计算属性：是否应该显示密码字段
 const shouldShowPasswordField = computed(() => {
   if (!form.value.authEnabled) return false
-  // 只有SOCKS5、HTTP、HTTPS需要密码
+  // JRP P2P、SOCKS5、HTTP、HTTPS需要密码
   return form.value.protocol !== 'SOCKS4'
 })
 

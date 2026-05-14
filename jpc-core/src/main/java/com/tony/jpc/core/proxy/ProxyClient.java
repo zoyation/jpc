@@ -2,6 +2,8 @@ package com.tony.jpc.core.proxy;
 
 import com.tony.jpc.common.constant.JpcConstants;
 import com.tony.jpc.common.model.ProxyServerConfig;
+import com.tony.jpc.core.p2p.JrpP2PClient;
+import com.tony.jpc.core.p2p.P2PConnection;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.*;
@@ -32,6 +34,11 @@ public class ProxyClient {
     private final EventLoopGroup eventLoopGroup;
     
     /**
+     * JRP P2P 客户端（仅当协议为 JRP_P2P 时使用）
+     */
+    private JrpP2PClient jrpP2PClient;
+    
+    /**
      * 代理服务器连接池 (key: "host:port", value: Channel)
      * 注意：这里存储的是到代理服务器的连接，不是到目标服务器的连接
      */
@@ -50,6 +57,11 @@ public class ProxyClient {
     public ProxyClient(ProxyServerConfig proxyServer) {
         this.proxyServer = proxyServer;
         this.eventLoopGroup = new NioEventLoopGroup(1);
+        
+        // 如果是 JRP P2P 协议，初始化 P2P 客户端
+        if (JpcConstants.PROXY_JRP_P2P.equalsIgnoreCase(proxyServer.getProtocol())) {
+            this.jrpP2PClient = new JrpP2PClient(proxyServer);
+        }
         
         // 预创建一些代理连接（可选）
         preCreateProxyConnections();
@@ -148,11 +160,48 @@ public class ProxyClient {
      * @return 建立的 Channel（已完成代理握手，可以直接传输数据）
      */
     public CompletableFuture<Channel> connect(String targetHost, int targetPort) {
+        // 如果是 JRP P2P 协议，使用 P2P 连接
+        if (JpcConstants.PROXY_JRP_P2P.equalsIgnoreCase(proxyServer.getProtocol())) {
+            return connectViaP2P(targetHost, targetPort);
+        }
+        
         // 第一步：获取到代理服务器的连接
         return getProxyConnection().thenCompose(proxyChannel -> {
             // 第二步：通过代理协议建立到目标的连接
             return establishTargetConnection(proxyChannel, targetHost, targetPort);
         });
+    }
+    
+    /**
+     * 通过 JRP P2P 建立连接
+     */
+    private CompletableFuture<Channel> connectViaP2P(String targetHost, int targetPort) {
+        CompletableFuture<Channel> future = new CompletableFuture<>();
+        
+        if (jrpP2PClient == null) {
+            future.completeExceptionally(new IllegalStateException("JRP P2P 客户端未初始化"));
+            return future;
+        }
+        
+        // 连接到信令服务器并认证（如果还未连接）
+        // 发起 P2P 打洞请求
+        String peerId = targetHost; // 这里简化处理，实际应该根据配置确定对端ID
+        
+        jrpP2PClient.initiateP2PConnection(peerId, "TCP")
+            .thenAccept(p2pConnection -> {
+                logger.info("P2P 连接建立成功: {}", peerId);
+                // TODO: 将 P2PConnection 包装成 Netty Channel
+                // 目前暂时返回一个失败的 Future
+                future.completeExceptionally(new UnsupportedOperationException("P2P Channel 包装尚未实现"));
+            })
+            .exceptionally(ex -> {
+                logger.error("P2P 连接失败，回退到中继模式", ex);
+                // TODO: 实现中继模式回退
+                future.completeExceptionally(new RuntimeException("P2P 连接失败，中继模式尚未实现", ex));
+                return null;
+            });
+        
+        return future;
     }
     
     /**
@@ -232,6 +281,11 @@ public class ProxyClient {
      * 关闭客户端
      */
     public void shutdown() {
+        // 关闭 JRP P2P 客户端
+        if (jrpP2PClient != null) {
+            jrpP2PClient.shutdown();
+        }
+        
         // 关闭所有代理连接
         proxyConnectionPool.values().forEach(channel -> {
             if (channel != null && channel.isActive()) {
