@@ -1,6 +1,6 @@
 <template>
   <div class="about">
-    <h2 class="page-title">关于 JPC</h2>
+
     
     <!-- 工具简介 -->
     <el-card class="intro-card" shadow="hover">
@@ -100,9 +100,27 @@
       </template>
       
       <div class="architecture-content">
+        <!-- 技术栈说明 -->
+        <div class="tech-stack-section">
+          <h4>技术栈：</h4>
+          <div class="tech-items">
+            <el-tag size="large" type="primary">Java 17</el-tag>
+            <el-tag size="large" type="success">Maven</el-tag>
+            <el-tag size="large" type="warning">Vert.x</el-tag>
+            <el-tag size="large" type="danger">Netty</el-tag>
+            <el-tag size="large" type="info">JNA</el-tag>
+            <el-tag size="large">Vue 3</el-tag>
+            <el-tag size="large" type="success">Vite</el-tag>
+            <el-tag size="large" type="warning">Element Plus</el-tag>
+            <el-tag size="large" type="info">Logback</el-tag>
+            <el-tag size="large">WinDivert</el-tag>
+          </div>
+        </div>
+        
         <div class="arch-diagram">
           <div class="arch-layer app-layer">
             <h4>应用层</h4>
+            <div class="layer-tech">基于 Vue 3 + Element Plus</div>
             <div class="arch-items">
               <el-tag size="large">Web 管理界面</el-tag>
               <el-tag size="large">配置管理</el-tag>
@@ -114,6 +132,7 @@
           
           <div class="arch-layer core-layer">
             <h4>核心层</h4>
+            <div class="layer-tech">基于 Vert.x + Netty</div>
             <div class="arch-items">
               <el-tag size="large" type="success">代理客户端</el-tag>
               <el-tag size="large" type="success">规则匹配引擎</el-tag>
@@ -148,10 +167,10 @@
         <div class="arch-description">
           <h4>架构说明：</h4>
           <ul>
-            <li><strong>应用层：</strong>提供 Web 管理界面，用户可通过浏览器配置代理规则、查看流量统计</li>
-            <li><strong>核心层：</strong>处理代理连接、规则匹配、流量记录等核心业务逻辑</li>
-            <li><strong>网络拦截层：</strong>根据不同操作系统使用相应的网络拦截技术，捕获应用网络流量</li>
-            <li><strong>代理服务器层：</strong>支持多种代理协议，可连接远程代理服务器或通过 JRP 实现 P2P 直连</li>
+            <li><strong>应用层（Vue 3 + Element Plus）：</strong>提供 Web 管理界面，用户可通过浏览器配置代理规则、查看流量统计，采用现代化的前端技术栈实现响应式交互</li>
+            <li><strong>核心层（Vert.x + Netty）：</strong>处理代理连接、规则匹配、流量记录等核心业务逻辑，基于高性能异步框架实现高并发处理能力</li>
+            <li><strong>网络拦截层：</strong>根据不同操作系统使用相应的网络拦截技术（WinDivert/Netfilter/PF），通过 JNA 调用底层库捕获应用网络流量</li>
+            <li><strong>代理服务器层：</strong>支持多种代理协议（SOCKS5/SOCKS4/HTTP Connect），可连接远程代理服务器或通过 JRP 实现 P2P 直连</li>
           </ul>
         </div>
       </div>
@@ -372,6 +391,37 @@ import { InfoFilled, Star, Platform, Monitor, Connection, DataAnalysis, Setting,
 
 .architecture-content {
   padding: 30px 0;
+}
+
+.tech-stack-section {
+  margin-bottom: 30px;
+  padding: 20px;
+  background-color: #f5f7fa;
+  border-radius: 12px;
+}
+
+.tech-stack-section h4 {
+  margin: 0 0 15px 0;
+  font-size: 18px;
+  color: #303133;
+  font-weight: 600;
+}
+
+.tech-items {
+  display: flex;
+  gap: 15px;
+  flex-wrap: wrap;
+}
+
+.layer-tech {
+  font-size: 14px;
+  color: #606266;
+  margin-bottom: 15px;
+  font-weight: 500;
+  padding: 5px 10px;
+  background-color: rgba(255, 255, 255, 0.7);
+  border-radius: 6px;
+  display: inline-block;
 }
 
 .arch-diagram {

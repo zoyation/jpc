@@ -1,12 +1,10 @@
 <template>
   <div class="proxy-config">
-    <h2>代理配置管理</h2>
-    
     <!-- 上半部分：代理服务器管理 -->
     <el-card style="margin-bottom: 20px;">
       <template #header>
         <div style="display: flex; justify-content: space-between; align-items: center;">
-          <span style="font-weight: bold;">代理服务器列表</span>
+          <span style="font-size: 18px; font-weight: bold;">代理服务器列表</span>
           <el-button type="primary" @click="showAddServerDialog">
             <el-icon><Plus /></el-icon>添加代理服务器
           </el-button>
@@ -70,12 +68,21 @@
     <el-card>
       <template #header>
         <div style="display: flex; justify-content: space-between; align-items: center;">
-          <span style="font-weight: bold;">代理规则列表</span>
+          <span style="font-size: 18px; font-weight: bold;">代理规则列表</span>
           <el-button type="primary" @click="showAddRuleDialog">
             <el-icon><Plus /></el-icon>添加规则
           </el-button>
         </div>
       </template>
+      
+      <!-- 执行顺序说明 -->
+      <el-alert
+        title="代理规则按从上到下的顺序依次匹配，第一条匹配的规则生效。可通过“上移”、“下移”按钮调整规则优先级。"
+        type="warning"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 15px;"
+      />
       
       <el-table :data="rules" stripe style="width: 100%">
         <el-table-column prop="appName" label="应用名称" min-width="120" />
@@ -103,14 +110,14 @@
           </template>
         </el-table-column>
         <el-table-column prop="description" label="描述" min-width="150" show-overflow-tooltip />
-        <el-table-column prop="enabled" label="状态" width="70">
+        <el-table-column prop="enabled" label="状态" width="90">
           <template #default="{ row }">
             <el-tag :type="row.enabled ? 'success' : 'danger'" size="small">
-              {{ row.enabled ? '启用' : '禁用' }}
+              {{ row.enabled ? '启用' : '停用' }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="280" fixed="right">
+        <el-table-column label="操作" width="360" fixed="right">
           <template #default="{ row, $index }">
             <el-button 
               type="primary" 
@@ -120,8 +127,15 @@
               编辑
             </el-button>
             <el-button 
+              :type="row.enabled ? 'warning' : 'success'" 
+              size="small" 
+              @click="toggleRuleStatus($index)"
+            >
+              {{ row.enabled ? '停用' : '启用' }}
+            </el-button>
+            <el-button 
               v-if="$index > 0"
-              type="warning" 
+              type="info" 
               size="small" 
               @click="moveRuleUp($index)"
             >
@@ -130,7 +144,7 @@
             </el-button>
             <el-button 
               v-if="$index < rules.length - 1"
-              type="warning" 
+              type="info" 
               size="small" 
               @click="moveRuleDown($index)"
             >
@@ -362,7 +376,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted, computed } from 'vue'
+import { ref, onMounted, computed, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowUp, ArrowDown, FolderOpened } from '@element-plus/icons-vue'
 import { getProxyServers, addProxyServer, updateProxyServer, deleteProxyServer, testProxyConnection, getRules, addRule, updateRule, deleteRule } from '@/api'
@@ -409,6 +423,13 @@ const ruleForm = ref({
   targetPorts: '',
   description: '',
   enabled: true
+})
+
+// 监听操作类型变化，当选择直连且目标地址为空时设置默认值
+watch(() => ruleForm.value.action, (newAction) => {
+  if (newAction === 'DIRECT' && (!ruleForm.value.targetHosts || ruleForm.value.targetHosts.trim() === '')) {
+    ruleForm.value.targetHosts = 'localhost,127.0.0.1'
+  }
 })
 
 // ==================== 代理服务器管理函数 ====================
@@ -756,6 +777,31 @@ const moveRuleDown = async (index) => {
   ElMessage.success('已下移')
 }
 
+// 切换规则启用/停用状态
+const toggleRuleStatus = async (index) => {
+  const rule = rules.value[index]
+  if (!rule.id) {
+    ElMessage.error('规则 ID 不存在')
+    return
+  }
+  
+  try {
+    const newStatus = !rule.enabled
+    // 调用后端 API 更新状态
+    await updateRule(rule.id, { ...rule, enabled: newStatus })
+    
+    // 更新本地数据
+    rules.value[index].enabled = newStatus
+    
+    ElMessage.success(newStatus ? '已启用' : '已停用')
+  } catch (error) {
+    console.error('更新状态失败:', error)
+    ElMessage.error('更新状态失败')
+    // 重新加载以恢复正确状态
+    loadRules()
+  }
+}
+
 // 更新所有规则的优先级
 const updateRulesPriority = async () => {
   try {
@@ -1006,6 +1052,6 @@ onMounted(() => {
 
 <style scoped>
 .proxy-config {
-  padding: 20px;
+  padding: 0;
 }
 </style>

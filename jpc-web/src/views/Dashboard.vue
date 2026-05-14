@@ -1,51 +1,45 @@
 <template>
   <div class="dashboard">
-    <h2>流量监控</h2>
-    
     <!-- 总流量统计卡片 -->
-    <el-row :gutter="20" style="margin-bottom: 20px;">
-      <el-col :span="8">
-        <el-card shadow="hover">
-          <template #header>
-            <div class="card-header">
-              <span>总请求数</span>
-            </div>
-          </template>
-          <div class="stat-value">{{ totalStats.totalRequests || 0 }}</div>
-        </el-card>
-      </el-col>
+    <el-card style="margin-bottom: 20px;">
+      <template #header>
+        <div class="card-header">
+          <span style="font-size: 18px; font-weight: bold;">流量监控</span>
+          <el-button type="primary" size="small" @click="refreshData">
+            <el-icon><Refresh /></el-icon>刷新
+          </el-button>
+        </div>
+      </template>
       
-      <el-col :span="8">
-        <el-card shadow="hover">
-          <template #header>
-            <div class="card-header">
-              <span>总上传</span>
-            </div>
-          </template>
-          <div class="stat-value success">{{ totalStats.uploadBytes || '0 B' }}</div>
-        </el-card>
-      </el-col>
-      
-      <el-col :span="8">
-        <el-card shadow="hover">
-          <template #header>
-            <div class="card-header">
-              <span>总下载</span>
-            </div>
-          </template>
-          <div class="stat-value primary">{{ totalStats.downloadBytes || '0 B' }}</div>
-        </el-card>
-      </el-col>
-    </el-row>
+      <el-row :gutter="20">
+        <el-col :span="8">
+          <div class="stat-card">
+            <div class="stat-label">总请求数</div>
+            <div class="stat-value">{{ totalStats.totalRequests || 0 }}</div>
+          </div>
+        </el-col>
+        
+        <el-col :span="8">
+          <div class="stat-card">
+            <div class="stat-label">总上传</div>
+            <div class="stat-value success">{{ totalStats.uploadBytes || '0 B' }}</div>
+          </div>
+        </el-col>
+        
+        <el-col :span="8">
+          <div class="stat-card">
+            <div class="stat-label">总下载</div>
+            <div class="stat-value primary">{{ totalStats.downloadBytes || '0 B' }}</div>
+          </div>
+        </el-col>
+      </el-row>
+    </el-card>
     
     <!-- 应用流量排行 -->
     <el-card>
       <template #header>
         <div class="card-header">
-          <span>应用流量统计</span>
-          <el-button type="primary" size="small" @click="refreshData" style="float: right;">
-            <el-icon><Refresh /></el-icon>刷新
-          </el-button>
+          <span style="font-size: 18px; font-weight: bold;">应用流量统计</span>
         </div>
       </template>
       
@@ -133,7 +127,7 @@ onMounted(() => {
 
 <style scoped>
 .dashboard {
-  padding: 20px;
+  padding: 0;
 }
 
 .card-header {
@@ -142,11 +136,29 @@ onMounted(() => {
   align-items: center;
 }
 
-.stat-value {
-  font-size: 32px;
-  font-weight: bold;
+.stat-card {
   text-align: center;
-  padding: 20px 0;
+  padding: 20px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #f5f7fa 0%, #ffffff 100%);
+  transition: all 0.3s ease;
+}
+
+.stat-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+}
+
+.stat-label {
+  font-size: 14px;
+  color: #909399;
+  margin-bottom: 10px;
+}
+
+.stat-value {
+  font-size: 36px;
+  font-weight: bold;
+  padding: 10px 0;
 }
 
 .stat-value.success {

@@ -29,12 +29,16 @@
               <span>流量监控</span>
             </el-menu-item>
             <el-menu-item index="/proxy-config">
-              <el-icon><Connection /></el-icon>
+              <el-icon><Setting /></el-icon>
               <span>代理配置管理</span>
             </el-menu-item>
             <el-menu-item index="/about">
               <el-icon><InfoFilled /></el-icon>
-              <span>工具介绍</span>
+              <span>JPC 介绍</span>
+            </el-menu-item>
+            <el-menu-item index="/jrp">
+              <el-icon><Connection /></el-icon>
+              <span>JRP 介绍</span>
             </el-menu-item>
           </el-menu>
         </el-aside>
@@ -44,13 +48,25 @@
           <router-view />
         </el-main>
       </el-container>
+      
+      <!-- 底部作者信息 -->
+      <el-footer class="app-footer">
+        <div class="footer-content">
+          <span class="author-name">作者：zoyation</span>
+          <span class="divider">|</span>
+          <span class="author-wechat">
+            <el-icon size="14"><ChatDotRound /></el-icon>
+            微信公众号：java-tony
+          </span>
+        </div>
+      </el-footer>
     </el-container>
   </div>
 </template>
 
 <script setup>
 import { RouterView } from 'vue-router'
-import { DataAnalysis, Connection, InfoFilled } from '@element-plus/icons-vue'
+import { DataAnalysis, Connection, InfoFilled, Setting, ChatDotRound } from '@element-plus/icons-vue'
 </script>
 
 <style scoped>
@@ -85,6 +101,38 @@ html, body {
   height: 100%;
   flex-direction: column;
   overflow: hidden;
+}
+
+.app-footer {
+  background-color: #2c3e50;
+  color: #bdc3c7;
+  padding: 12px 0;
+  text-align: center;
+  flex-shrink: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.footer-content {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 15px;
+  font-size: 14px;
+}
+
+.author-name {
+  color: #bdc3c7;
+}
+
+.divider {
+  color: #7f8c8d;
+}
+
+.author-wechat {
+  color: #95a5a6;
+  display: flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .app-header {

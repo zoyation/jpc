@@ -10,6 +10,7 @@ import com.tony.jpc.common.model.ProxyServerConfig;
 import com.tony.jpc.core.interceptor.windivert.WinDivertLibrary;
 import com.tony.jpc.core.proxy.ProxyClient;
 import com.tony.jpc.core.proxy.ProxyDataForwarder;
+import com.tony.jpc.core.proxy.Socks5UdpRelayManager;
 import com.tony.jpc.core.util.ProcessInfoUtil;
 import com.tony.jpc.core.util.WinDivertLoader;
 import io.netty.channel.Channel;
@@ -65,6 +66,11 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
      * 代理客户端缓存
      */
     private Map<String, ProxyClient> proxyClientCache = new ConcurrentHashMap<>();
+
+    /**
+     * SOCKS5 UDP 中继管理器缓存 (key: proxyServerId, value: Socks5UdpRelayManager)
+     */
+    private Map<String, Socks5UdpRelayManager> udpRelayManagerCache = new ConcurrentHashMap<>();
 
     /**
      * 本地代理服务器缓存 (key: localPort, value: ProxyServer)
@@ -818,23 +824,104 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
                                  String targetHost, int targetPort,
                                  ByteBuffer packet, int length) {
         try {
-            // UDP 是无连接的，可以直接通过 SOCKS5 UDP ASSOCIATE 转发
-            // 或者使用其他 UDP 代理方案
-            
             logger.debug("UDP代理转发: {}:{} -> {}:{}",
                     packetInfo.srcIp.getHostString(), packetInfo.srcIp.getPort(),
                     targetHost, targetPort);
 
-            // TODO: 实现 UDP 代理转发
-            // 方案1: 使用 SOCKS5 UDP ASSOCIATE
-            // 方案2: 使用 UDP relay server
-            // 方案3: 对于 DNS 等特定协议，可以直接解析并转发
+            // 提取 UDP payload 数据
+            byte[] udpPayload = extractUdpPayload(packet, packetInfo);
+            if (udpPayload == null || udpPayload.length == 0) {
+                logger.warn("无法提取 UDP payload 数据");
+                return;
+            }
+
+            // 获取代理服务器配置
+            ProxyServerConfig proxyServer = findProxyServerForPacket(packetInfo);
+            if (proxyServer == null) {
+                logger.warn("未找到可用的代理服务器配置");
+                return;
+            }
+
+            // 检查协议是否为 SOCKS5
+            if (!"SOCKS5".equalsIgnoreCase(proxyServer.getProtocol())) {
+                logger.warn("UDP 代理仅支持 SOCKS5 协议，当前协议: {}", proxyServer.getProtocol());
+                return;
+            }
+
+            // 获取或创建 UDP 中继管理器
+            String proxyServerKey = proxyServer.getHost() + ":" + proxyServer.getPort();
+            Socks5UdpRelayManager relayManager = udpRelayManagerCache.computeIfAbsent(proxyServerKey, k -> {
+                Socks5UdpRelayManager manager = new Socks5UdpRelayManager(proxyServer);
+                // 异步初始化
+                manager.initialize().exceptionally(ex -> {
+                    logger.error("初始化 UDP 中继管理器失败", ex);
+                    return null;
+                });
+                return manager;
+            });
+
+            // 发送 UDP 数据包
+            int localPort = packetInfo.srcIp.getPort();
+            relayManager.sendUdpPacket(udpPayload, targetHost, targetPort, localPort);
             
-            // 目前 UDP 代理还未完全实现，直接转发原始数据包
-            logger.warn("UDP 代理尚未完全实现，直接转发原始数据包");
+            logger.debug("UDP 数据包已通过 SOCKS5 UDP ASSOCIATE 转发: {} bytes", udpPayload.length);
 
         } catch (Exception e) {
             logger.error("UDP代理转发异常", e);
+        }
+    }
+
+    /**
+     * 为数据包查找代理服务器配置
+     */
+    private ProxyServerConfig findProxyServerForPacket(PacketInfo packetInfo) {
+        if (proxyServers == null || proxyServers.isEmpty()) {
+            return null;
+        }
+
+        // 返回第一个启用的 SOCKS5 代理服务器
+        for (ProxyServerConfig server : proxyServers) {
+            if (server.getEnabled() && "SOCKS5".equalsIgnoreCase(server.getProtocol())) {
+                return server;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * 提取 UDP payload 数据
+     */
+    private byte[] extractUdpPayload(ByteBuffer packet, PacketInfo packetInfo) {
+        try {
+            // 保存当前位置
+            int originalPosition = packet.position();
+            
+            // 移动到 payload 起始位置
+            packet.position(packetInfo.payloadStart);
+            
+            // 计算 payload 长度
+            int payloadLength = packet.limit() - packetInfo.payloadStart;
+            
+            if (payloadLength <= 0) {
+                packet.position(originalPosition);
+                logger.debug("UDP payload 长度为 0");
+                return new byte[0];
+            }
+            
+            // 读取 payload 数据
+            byte[] payload = new byte[payloadLength];
+            packet.get(payload);
+            
+            // 恢复原始位置
+            packet.position(originalPosition);
+            
+            logger.debug("提取 UDP payload 数据: {} bytes", payloadLength);
+            return payload;
+            
+        } catch (Exception e) {
+            logger.error("提取 UDP payload 数据失败", e);
+            return null;
         }
     }
 
@@ -931,8 +1018,13 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
      * 关闭所有代理客户端
      */
     private void closeAllProxyClients() {
+        // 关闭所有 TCP 代理客户端
         proxyClientCache.values().forEach(ProxyClient::shutdown);
         proxyClientCache.clear();
+        
+        // 关闭所有 UDP 中继管理器
+        udpRelayManagerCache.values().forEach(Socks5UdpRelayManager::shutdown);
+        udpRelayManagerCache.clear();
     }
 
     /**
