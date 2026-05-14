@@ -55,25 +55,26 @@ public class Socks5HandshakeHandler extends ChannelInboundHandlerAdapter {
      * 步骤1: 发送认证方法选择
      */
     private void sendAuthMethodSelection(ChannelHandlerContext ctx) {
-        ByteBuf buf = ctx.alloc().buffer(3);
+        // 判断是否需要用户名密码认证
+        boolean needAuth = proxyServer.getUsername() != null && !proxyServer.getUsername().isEmpty();
+        int methodCount = needAuth ? 2 : 1;
         
-        // VER=5, NMETHODS=1, METHODS=[0x00=无认证]
+        ByteBuf buf = ctx.alloc().buffer(3 + (needAuth ? 1 : 0));
+        
+        // VER=5, NMETHODS, METHODS
         buf.writeByte(0x05);
-        buf.writeByte(0x01);
-        buf.writeByte(0x00);
-        
-        // 如果有用户名密码，添加用户名密码认证方法
-        if (proxyServer.getUsername() != null && !proxyServer.getUsername().isEmpty()) {
-            buf.clear();
-            buf.writeByte(0x05);
-            buf.writeByte(0x02);
-            buf.writeByte(0x00); // 无认证
+        buf.writeByte((byte) methodCount);
+
+        if (needAuth) {
             buf.writeByte(0x02); // 用户名密码认证
+            buf.writeByte(0x00); // 无认证
+        }else{
+            buf.writeByte(0x00); // 无认证
         }
         
         ctx.writeAndFlush(buf);
         step = 1;
-        logger.debug("SOCKS5: 发送认证方法选择");
+        logger.debug("SOCKS5: 发送认证方法选择, methods={}", methodCount);
     }
     
     @Override

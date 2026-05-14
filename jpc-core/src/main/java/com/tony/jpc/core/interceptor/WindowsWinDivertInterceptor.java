@@ -88,6 +88,16 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
     private Map<String, Integer> portProcessMap = new ConcurrentHashMap<>();
 
     /**
+     * 规则匹配结果缓存 (key: appName_appPath_url, value: matchedRule)
+     */
+    private Map<String, ProxyRule> ruleMatchCache = new ConcurrentHashMap<>();
+
+    /**
+     * 规则匹配缓存最大大小
+     */
+    private static final int RULE_MATCH_CACHE_MAX_SIZE = 1000;
+
+    /**
      * 上次更新端口映射的时间
      */
     private long lastPortMapUpdateTime = 0;
@@ -95,7 +105,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
     /**
      * 端口映射更新间隔（毫秒）
      */
-    private static final long PORT_MAP_UPDATE_INTERVAL = 1000; // 1秒
+    private static final long PORT_MAP_UPDATE_INTERVAL = 500; // 降低到500ms以提高响应速度
 
     /**
      * 拦截线程
@@ -152,6 +162,9 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             // 关闭所有代理客户端
             closeAllProxyClients();
 
+            // 清理缓存
+            clearCaches();
+
             // 清理临时文件
             WinDivertLoader.cleanup();
 
@@ -176,6 +189,16 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
     @Override
     public String getSupportedOS() {
         return "windows";
+    }
+
+    /**
+     * 清空规则匹配缓存
+     * <p>
+     * 当代理规则更新时调用，确保新的规则立即生效
+     */
+    public void clearRuleMatchCache() {
+        ruleMatchCache.clear();
+        logger.info("规则匹配缓存已清空");
     }
 
     /**
@@ -280,14 +303,14 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
 
             // 示例2：设置队列长度（默认值为 4096）
             // 增加队列长度以减少高负载下的丢包风险
-            // 对于高流量场景，建议设置为 16384 或更高
+            // 对于高流量场景，建议设置为 32768 或更高
             boolean setResult = instance.WinDivertSetParam(
                     winDivertHandle,
                     WinDivertLibrary.WINDIVERT_PARAM_QUEUE_LENGTH,
-                    16384L  // 设置队列为 16384 个数据包（是默认值的 4 倍）
+                    32768L  // 设置队列为 32768 个数据包（是默认值的 8 倍）
             );
             if (setResult) {
-                logger.info("WinDivert 队列长度已设置为 16384");
+                logger.info("WinDivert 队列长度已设置为 32768");
             } else {
                 int errorCode = Kernel32.INSTANCE.GetLastError();
                 logger.warn("设置 WinDivert 队列长度失败 - 错误代码: {}", errorCode);
@@ -298,16 +321,26 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             if (instance.WinDivertGetParam(winDivertHandle, WinDivertLibrary.WINDIVERT_PARAM_QUEUE_LENGTH, queueLength)) {
                 logger.info("当前 WinDivert 队列长度: {}", queueLength[0]);
             }
-            
+
             // 示例4：设置队列时间（毫秒）
-            // 控制数据包在队列中的最大等待时间
+            // 控制数据包在队列中的最大等待时间，降低延迟
             boolean setTimeResult = instance.WinDivertSetParam(
                     winDivertHandle,
                     WinDivertLibrary.WINDIVERT_PARAM_QUEUE_TIME,
-                    2000L  // 2 秒超时
+                    1000L  // 1 秒超时，降低延迟
             );
             if (setTimeResult) {
-                logger.info("WinDivert 队列超时时间已设置为 2000ms");
+                logger.info("WinDivert 队列超时时间已设置为 1000ms");
+            }
+
+            // 示例5：设置队列大小限制（批量处理）
+            boolean setSizeResult = instance.WinDivertSetParam(
+                    winDivertHandle,
+                    WinDivertLibrary.WINDIVERT_PARAM_QUEUE_SIZE,
+                    4096L  // 每次最多处理 4096 个数据包
+            );
+            if (setSizeResult) {
+                logger.info("WinDivert 队列批量处理大小已设置为 4096");
             }
 
         } catch (Exception e) {
@@ -344,9 +377,14 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
                             lastLogTime = now;
                         }
 
-                        // 处理数据包（同步处理，确保不丢包）
-                        handlePacket(packetBuffer, address, readBytes);
-                        
+                        // 快速路径：对于不需要代理的数据包直接转发，减少处理延迟
+                        if (shouldBypassProcessing(packetBuffer, address, readBytes)) {
+                            sendPacket(packetBuffer, address, readBytes);
+                        } else {
+                            // 处理数据包（同步处理，确保不丢包）
+                            handlePacket(packetBuffer, address, readBytes);
+                        }
+
                     } else if (readBytes == -1) {
                         // recvPacket 返回 -1 可能是错误或无数据
                         // 短暂休眠，避免 CPU 空转
@@ -412,25 +450,25 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
 
         if (!success) {
             int errorCode = Kernel32.INSTANCE.GetLastError();
-            
+
             // ERROR_IO_PENDING (997) 表示异步操作未完成，继续等待
             // 这不是错误，但 WinDivertRecv 是阻塞调用，不应该返回这个错误
             if (errorCode == 997) {
                 logger.debug("WinDivertRecv 返回 ERROR_IO_PENDING，继续等待");
                 return -1;
             }
-            
+
             // ERROR_NO_DATA (116) 表示没有更多数据，正常情况
             if (errorCode == 116) {
                 return -1;
             }
-            
+
             // ERROR_INVALID_HANDLE (6) 表示句柄无效
             if (errorCode == 6) {
                 logger.error("WinDivert 句柄无效！句柄值: {}",
                         winDivertHandle != null ? Pointer.nativeValue(winDivertHandle) : "null");
             } else {
-                logger.error("WinDivertRecv 失败 - 错误代码: {}, 错误信息: {}", 
+                logger.error("WinDivertRecv 失败 - 错误代码: {}, 错误信息: {}",
                         errorCode, getWinDivertErrorMessage(errorCode));
             }
             return -1;
@@ -444,9 +482,67 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
 
         // 设置 ByteBuffer 的 limit 为实际接收的数据长度
         buffer.limit(recvLen[0]);
-        
+
         logger.debug("WinDivertRecv 成功 - 接收长度: {}", recvLen[0]);
         return recvLen[0];
+    }
+
+    /**
+     * 判断是否可以绕过完整处理直接转发（快速路径优化）
+     */
+    private boolean shouldBypassProcessing(ByteBuffer packet, WinDivertLibrary.WINDIVERT_ADDRESS address, int length) {
+        try {
+            // 最小长度检查
+            if (length < 28) {
+                return true; // 太小的包直接转发
+            }
+
+            // 检查IP版本
+            byte firstByte = packet.get(0);
+            int ipVersion = (firstByte >> 4) & 0x0F;
+            if (ipVersion != 4) {
+                return true; // 非IPv4直接转发
+            }
+
+            // 获取协议类型
+            int protocol = packet.get(9) & 0xFF;
+
+            // 只处理TCP和UDP，其他协议直接转发
+            if (protocol != 6 && protocol != 17) {
+                return true;
+            }
+
+            // 提取目标端口进行快速判断
+            int ipHeaderLength = (firstByte & 0x0F) * 4;
+            if (length < ipHeaderLength + 4) {
+                return true;
+            }
+
+            packet.position(ipHeaderLength + 2); // 跳过源端口
+            int dstPort = packet.getShort() & 0xFFFF;
+
+            // 重置位置
+            packet.position(0);
+
+            // 常见不需要代理的端口快速判断
+            // 本地回环、局域网通信等可以直接转发
+            if (dstPort == 53 || dstPort == 67 || dstPort == 68 || dstPort == 123 ||
+                    dstPort == 137 || dstPort == 138 || dstPort == 139 || dstPort == 445 ||
+                    dstPort == 1900 || dstPort == 5353 || dstPort == 5355) { // DNS, DHCP, NTP, NetBIOS, SSDP, mDNS, LLMNR
+                return true;
+            }
+
+            // 如果目标地址是私有地址段，也可以考虑直接转发
+            // 这里可以根据实际需求调整
+
+            // 如果没有任何规则匹配，也可以考虑快速转发
+            // 这里可以根据实际情况调整策略
+            return false;
+
+        } catch (Exception e) {
+            logger.debug("快速路径判断异常，回退到完整处理", e);
+            return false; // 出错时回退到完整处理
+        }
     }
 
     /**
@@ -474,8 +570,19 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             logger.debug("拦截到{}数据包：进程ID={}, 应用={}, 路径={}, URL={}",
                     packetInfo.protocol, processId, appName, appPath, packetInfo.url);
 
-            // 使用规则匹配器判断是否需要代理
-            ProxyRule matchedRule = ruleMatcher.match(appName, appPath, packetInfo.url);
+            // 使用缓存的规则匹配结果
+            String cacheKey = appName + "_" + appPath + "_" + (packetInfo.url != null ? packetInfo.url : "");
+            ProxyRule matchedRule = ruleMatchCache.get(cacheKey);
+
+            if (matchedRule == null) {
+                // 缓存未命中，进行规则匹配
+                matchedRule = ruleMatcher.match(appName, appPath, packetInfo.url);
+
+                // 更新缓存（限制缓存大小）
+                if (matchedRule != null && ruleMatchCache.size() < RULE_MATCH_CACHE_MAX_SIZE) {
+                    ruleMatchCache.put(cacheKey, matchedRule);
+                }
+            }
 
             if (matchedRule != null && !JpcConstants.PROXY_DIRECT.equals(matchedRule.getProtocol())) {
                 // 需要代理
@@ -504,7 +611,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
     private PacketInfo parsePacket(ByteBuffer packet, int length) throws UnknownHostException {
         // 保存当前位置
         int originalPosition = packet.position();
-        
+
         // 最小的 IP + TCP/UDP 头长度
         if (length < 28) { // 最小 IP(20) + UDP(8) 或 TCP(20)
             return null;
@@ -548,7 +655,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         // 根据协议类型解析
         if (protocol == 6) { // TCP
             info.protocol = "TCP";
-            
+
             if (length < ipHeaderLength + 20) {
                 packet.position(originalPosition);
                 return null;
@@ -559,15 +666,15 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             int tcpHeaderLength = ((tcpHeaderInfo >> 4) & 0x0F) * 4;
             info.transportHeaderLength = tcpHeaderLength;
             info.payloadStart = ipHeaderLength + tcpHeaderLength;
-            
+
             // 尝试从 TCP payload 中提取 HTTP URL
             if (length > info.payloadStart) {
                 info.url = extractHttpUrl(packet, info.payloadStart, length, dstPort, info.dstIp);
             }
-            
+
         } else if (protocol == 17) { // UDP
             info.protocol = "UDP";
-            
+
             if (length < ipHeaderLength + 8) {
                 packet.position(originalPosition);
                 return null;
@@ -577,10 +684,10 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             int udpHeaderLength = 8;
             info.transportHeaderLength = udpHeaderLength;
             info.payloadStart = ipHeaderLength + udpHeaderLength;
-            
+
             // UDP 没有 URL 概念，但可以尝试解析 DNS 等协议
             // TODO: 可以添加 DNS 解析等功能
-            
+
         } else {
             // 不支持的协议
             packet.position(originalPosition);
@@ -589,10 +696,10 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
 
         // 恢复原始位置
         packet.position(originalPosition);
-        
+
         return info;
     }
-    
+
     /**
      * 从 TCP payload 中提取 HTTP URL
      */
@@ -600,67 +707,67 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         try {
             // 保存当前位置
             int originalPosition = packet.position();
-            
+
             // 移动到 payload 起始位置
             packet.position(payloadStart);
-            
+
             // 计算 payload 长度
             int payloadLength = packetLength - payloadStart;
-            
+
             // 至少需要几个字节才能判断是否是 HTTP 请求
             if (payloadLength < 7) {
                 packet.position(originalPosition);
                 return null;
             }
-            
+
             // 读取前几个字节，判断是否是 HTTP 方法
             byte[] methodBytes = new byte[Math.min(7, payloadLength)];
             packet.get(methodBytes);
             String methodStart = new String(methodBytes, "ASCII");
-            
+
             // 检查是否是常见的 HTTP 方法
             boolean isHttpRequest = methodStart.startsWith("GET ") ||
-                                    methodStart.startsWith("POST ") ||
-                                    methodStart.startsWith("PUT ") ||
-                                    methodStart.startsWith("DELETE ") ||
-                                    methodStart.startsWith("HEAD ") ||
-                                    methodStart.startsWith("OPTIONS ") ||
-                                    methodStart.startsWith("PATCH ") ||
-                                    methodStart.startsWith("CONNECT ");
-            
+                    methodStart.startsWith("POST ") ||
+                    methodStart.startsWith("PUT ") ||
+                    methodStart.startsWith("DELETE ") ||
+                    methodStart.startsWith("HEAD ") ||
+                    methodStart.startsWith("OPTIONS ") ||
+                    methodStart.startsWith("PATCH ") ||
+                    methodStart.startsWith("CONNECT ");
+
             if (!isHttpRequest) {
                 packet.position(originalPosition);
                 return null;
             }
-            
+
             // 读取完整的 HTTP 请求行（直到 \r\n）
             packet.position(payloadStart);
             byte[] payload = new byte[payloadLength];
             packet.get(payload);
-            
+
             String requestStr = new String(payload, "ASCII");
             int lineEnd = requestStr.indexOf("\r\n");
-            
+
             if (lineEnd == -1) {
                 // 尝试只找 \n
                 lineEnd = requestStr.indexOf("\n");
             }
-            
+
             if (lineEnd == -1) {
                 packet.position(originalPosition);
                 return null;
             }
-            
+
             String requestLine = requestStr.substring(0, lineEnd);
             String[] parts = requestLine.split(" ");
-            
+
             if (parts.length < 2) {
                 packet.position(originalPosition);
                 return null;
             }
-            
+
             String url = parts[1];
-            
+
             // 如果是 CONNECT 方法，URL 是 host:port 格式
             if ("CONNECT".equals(parts[0])) {
                 String protocol = (dstPort == 443) ? "https" : "http";
@@ -675,21 +782,21 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
                 String host = dstAddress.getHostString();
                 int port = dstAddress.getPort();
                 String protocol = (port == 443) ? "https" : "http";
-                
-                if ((port == 80 && "http".equals(protocol)) || 
-                    (port == 443 && "https".equals(protocol))) {
+
+                if ((port == 80 && "http".equals(protocol)) ||
+                        (port == 443 && "https".equals(protocol))) {
                     url = protocol + "://" + host + url;
                 } else {
                     url = protocol + "://" + host + ":" + port + url;
                 }
             }
-            
+
             logger.debug("提取到 HTTP URL: {}", url);
-            
+
             // 恢复原始位置
             packet.position(originalPosition);
             return url;
-            
+
         } catch (Exception e) {
             logger.debug("提取 HTTP URL 失败", e);
             return null;
@@ -699,9 +806,9 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
     /**
      * 通过代理服务器转发（支持TCP和UDP）
      */
-    private void forwardViaProxy(PacketInfo packetInfo, ProxyServerConfig proxyServer, 
-                                  WinDivertLibrary.WINDIVERT_ADDRESS address,
-                                  ByteBuffer packet, int length) {
+    private void forwardViaProxy(PacketInfo packetInfo, ProxyServerConfig proxyServer,
+                                 WinDivertLibrary.WINDIVERT_ADDRESS address,
+                                 ByteBuffer packet, int length) {
         String targetHost = packetInfo.dstIp.getHostString();
         int targetPort = packetInfo.dstIp.getPort();
         String protocol = packetInfo.protocol;
@@ -736,8 +843,8 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
      * 处理 TCP 代理
      */
     private void handleTcpProxy(PacketInfo packetInfo, ProxyClient proxyClient,
-                                 String targetHost, int targetPort,
-                                 ByteBuffer packet, int length) {
+                                String targetHost, int targetPort,
+                                ByteBuffer packet, int length) {
         try {
             // 异步建立代理连接
             CompletableFuture<Channel> future = proxyClient.connect(targetHost, targetPort);
@@ -758,7 +865,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
 
                 // 提取原始数据包中的 payload 数据
                 byte[] payload = extractPayload(packet, packetInfo);
-                
+
                 if (payload != null && payload.length > 0) {
                     // 将原始请求数据通过代理 channel 发送到目标服务器
                     io.netty.buffer.ByteBuf nettyBuf = channel.alloc().buffer(payload.length);
@@ -789,28 +896,28 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         try {
             // 保存当前位置
             int originalPosition = packet.position();
-            
+
             // 移动到 payload 起始位置
             packet.position(packetInfo.payloadStart);
-            
+
             // 计算 payload 长度
             int payloadLength = packet.limit() - packetInfo.payloadStart;
-            
+
             if (payloadLength <= 0) {
                 packet.position(originalPosition);
                 return null;
             }
-            
+
             // 读取 payload 数据
             byte[] payload = new byte[payloadLength];
             packet.get(payload);
-            
+
             // 恢复原始位置
             packet.position(originalPosition);
-            
+
             logger.debug("提取 payload 数据: {} bytes", payloadLength);
             return payload;
-            
+
         } catch (Exception e) {
             logger.error("提取 payload 数据失败", e);
             return null;
@@ -821,8 +928,8 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
      * 处理 UDP 代理
      */
     private void handleUdpProxy(PacketInfo packetInfo, ProxyClient proxyClient,
-                                 String targetHost, int targetPort,
-                                 ByteBuffer packet, int length) {
+                                String targetHost, int targetPort,
+                                ByteBuffer packet, int length) {
         try {
             logger.debug("UDP代理转发: {}:{} -> {}:{}",
                     packetInfo.srcIp.getHostString(), packetInfo.srcIp.getPort(),
@@ -863,7 +970,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             // 发送 UDP 数据包
             int localPort = packetInfo.srcIp.getPort();
             relayManager.sendUdpPacket(udpPayload, targetHost, targetPort, localPort);
-            
+
             logger.debug("UDP 数据包已通过 SOCKS5 UDP ASSOCIATE 转发: {} bytes", udpPayload.length);
 
         } catch (Exception e) {
@@ -896,29 +1003,29 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         try {
             // 保存当前位置
             int originalPosition = packet.position();
-            
+
             // 移动到 payload 起始位置
             packet.position(packetInfo.payloadStart);
-            
+
             // 计算 payload 长度
             int payloadLength = packet.limit() - packetInfo.payloadStart;
-            
+
             if (payloadLength <= 0) {
                 packet.position(originalPosition);
                 logger.debug("UDP payload 长度为 0");
                 return new byte[0];
             }
-            
+
             // 读取 payload 数据
             byte[] payload = new byte[payloadLength];
             packet.get(payload);
-            
+
             // 恢复原始位置
             packet.position(originalPosition);
-            
+
             logger.debug("提取 UDP payload 数据: {} bytes", payloadLength);
             return payload;
-            
+
         } catch (Exception e) {
             logger.error("提取 UDP payload 数据失败", e);
             return null;
@@ -951,9 +1058,9 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
 
         if (!success) {
             int errorCode = Kernel32.INSTANCE.GetLastError();
-            logger.error("WinDivertSend 失败 - 错误代码: {}, 错误信息: {}, 发送长度: {}, 数据包长度: {}", 
+            logger.error("WinDivertSend 失败 - 错误代码: {}, 错误信息: {}, 发送长度: {}, 数据包长度: {}",
                     errorCode, getWinDivertErrorMessage(errorCode), sendLen[0], length);
-            
+
             // 如果是无效句柄错误，记录详细信息
             if (errorCode == 6) {
                 logger.error("WinDivert 句柄无效！句柄值: {}",
@@ -962,9 +1069,9 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         } else {
             // 验证发送长度
             if (sendLen[0] != length) {
-                logger.warn("WinDivertSend 发送长度不匹配 - 期望: {}, 实际: {}, 差值: {}", 
+                logger.warn("WinDivertSend 发送长度不匹配 - 期望: {}, 实际: {}, 差值: {}",
                         length, sendLen[0], length - sendLen[0]);
-                
+
                 // 如果发送长度小于期望长度，可能是数据包被截断
                 if (sendLen[0] < length) {
                     logger.error("数据包可能被截断！这可能导致网络连接问题");
@@ -1021,10 +1128,19 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         // 关闭所有 TCP 代理客户端
         proxyClientCache.values().forEach(ProxyClient::shutdown);
         proxyClientCache.clear();
-        
+
         // 关闭所有 UDP 中继管理器
         udpRelayManagerCache.values().forEach(Socks5UdpRelayManager::shutdown);
         udpRelayManagerCache.clear();
+    }
+
+    /**
+     * 清理所有缓存
+     */
+    private void clearCaches() {
+        ruleMatchCache.clear();
+        portProcessMap.clear();
+        logger.info("已清理所有缓存");
     }
 
     /**
