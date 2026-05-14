@@ -7,7 +7,7 @@
       <template #header>
         <div class="card-header">
           <el-icon size="24" color="#667eea"><InfoFilled /></el-icon>
-          <span>工具简介</span>
+          <span>JPC 工具简介</span>
         </div>
       </template>
       <p class="intro-text">
