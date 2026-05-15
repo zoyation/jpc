@@ -138,7 +138,7 @@ html, body {
 .app-header {
   background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
   padding: 8px 0px;
-  min-height: 80px;
+  min-height: 90px;
   color: white;
   box-shadow: 0 2px 12px rgba(102, 126, 234, 0.15);
   flex-shrink: 0;
@@ -173,7 +173,7 @@ html, body {
 
 .system-description {
   margin: 0;
-  font-size: 14px;
+  font-size: 16px;
   opacity: 0.95;
   line-height: 1.6;
 }

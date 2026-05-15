@@ -584,11 +584,11 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
                 }
             }
 
-            if (matchedRule != null && !JpcConstants.PROXY_DIRECT.equals(matchedRule.getProtocol())) {
+            if (matchedRule != null && matchedRule.getEnabled() && !JpcConstants.PROXY_DIRECT.equals(matchedRule.getProtocol())) {
                 // 需要代理
                 ProxyServerConfig proxyServer = findProxyServer(matchedRule.getProxyServerId());
 
-                if (proxyServer != null) {
+                if (proxyServer != null && proxyServer.getEnabled()) {
                     // 通过代理服务器转发（支持TCP和UDP）
                     forwardViaProxy(packetInfo, proxyServer, address, packet, length);
                     return;
@@ -661,11 +661,31 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
                 return null;
             }
 
-            // 提取 TCP 头长度
-            short tcpHeaderInfo = packet.getShort();
-            int tcpHeaderLength = ((tcpHeaderInfo >> 4) & 0x0F) * 4;
+            // TCP 头部的数据偏移字段在第 12 字节的高 4 位（相对于 TCP 头部起始位置）
+            // 即 IP 头后的第 12 字节
+            packet.position(ipHeaderLength + 12);
+            byte dataOffsetByte = packet.get();
+            // 数据偏移字段占高 4 位，单位是 4 字节
+            int tcpHeaderLength = ((dataOffsetByte >> 4) & 0x0F) * 4;
+            
+            // 验证 TCP 头部长度是否合理（最小 20 字节，最大 60 字节）
+            if (tcpHeaderLength < 20 || tcpHeaderLength > 60) {
+                logger.warn("TCP 头部长度异常: {} (dataOffsetByte=0x{})", 
+                        tcpHeaderLength, Integer.toHexString(dataOffsetByte & 0xFF));
+                packet.position(originalPosition);
+                return null;
+            }
+            
             info.transportHeaderLength = tcpHeaderLength;
             info.payloadStart = ipHeaderLength + tcpHeaderLength;
+            
+            // 验证 payloadStart 是否超出数据包长度
+            if (info.payloadStart > length) {
+                logger.warn("TCP payloadStart 超出数据包长度: payloadStart={}, length={}", 
+                        info.payloadStart, length);
+                packet.position(originalPosition);
+                return null;
+            }
 
             // 尝试从 TCP payload 中提取 HTTP URL
             if (length > info.payloadStart) {
@@ -684,6 +704,14 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             int udpHeaderLength = 8;
             info.transportHeaderLength = udpHeaderLength;
             info.payloadStart = ipHeaderLength + udpHeaderLength;
+            
+            // 验证 payloadStart 是否超出数据包长度
+            if (info.payloadStart > length) {
+                logger.warn("UDP payloadStart 超出数据包长度: payloadStart={}, length={}", 
+                        info.payloadStart, length);
+                packet.position(originalPosition);
+                return null;
+            }
 
             // UDP 没有 URL 概念，但可以尝试解析 DNS 等协议
             // TODO: 可以添加 DNS 解析等功能
@@ -896,6 +924,14 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         try {
             // 保存当前位置
             int originalPosition = packet.position();
+            int originalLimit = packet.limit();
+
+            // 验证 payloadStart 是否在有效范围内
+            if (packetInfo.payloadStart < 0 || packetInfo.payloadStart >= originalLimit) {
+                logger.warn("payloadStart 超出范围: payloadStart={}, limit={}", 
+                        packetInfo.payloadStart, originalLimit);
+                return null;
+            }
 
             // 移动到 payload 起始位置
             packet.position(packetInfo.payloadStart);
@@ -912,8 +948,9 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             byte[] payload = new byte[payloadLength];
             packet.get(payload);
 
-            // 恢复原始位置
+            // 恢复原始位置和限制
             packet.position(originalPosition);
+            packet.limit(originalLimit);
 
             logger.debug("提取 payload 数据: {} bytes", payloadLength);
             return payload;
@@ -1003,6 +1040,14 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         try {
             // 保存当前位置
             int originalPosition = packet.position();
+            int originalLimit = packet.limit();
+
+            // 验证 payloadStart 是否在有效范围内
+            if (packetInfo.payloadStart < 0 || packetInfo.payloadStart >= originalLimit) {
+                logger.warn("UDP payloadStart 超出范围: payloadStart={}, limit={}", 
+                        packetInfo.payloadStart, originalLimit);
+                return new byte[0];
+            }
 
             // 移动到 payload 起始位置
             packet.position(packetInfo.payloadStart);
@@ -1020,8 +1065,9 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             byte[] payload = new byte[payloadLength];
             packet.get(payload);
 
-            // 恢复原始位置
+            // 恢复原始位置和限制
             packet.position(originalPosition);
+            packet.limit(originalLimit);
 
             logger.debug("提取 UDP payload 数据: {} bytes", payloadLength);
             return payload;

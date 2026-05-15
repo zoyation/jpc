@@ -97,8 +97,23 @@ public class ConfigService {
                 return false;
             }
             
-            // 更新指定索引的代理服务器
-            config.getProxyServers().set(index, server);
+            // 获取现有的代理服务器对象
+            ProxyServerConfig existingServer = config.getProxyServers().get(index);
+            
+            // 更新现有对象的属性值，而不是替换对象引用
+            existingServer.setHost(server.getHost());
+            existingServer.setPort(server.getPort());
+            existingServer.setProtocol(server.getProtocol());
+            existingServer.setUsername(server.getUsername());
+            existingServer.setPassword(server.getPassword());
+            existingServer.setAuthEnabled(server.getAuthEnabled());
+            existingServer.setUserId(server.getUserId());
+            existingServer.setSocks4a(server.getSocks4a());
+            existingServer.setEnabled(server.getEnabled());
+            existingServer.setConnectTimeout(server.getConnectTimeout());
+            existingServer.setReadTimeout(server.getReadTimeout());
+            existingServer.setRemark(server.getRemark());
+            existingServer.setTestAddress(server.getTestAddress());
             
             saveConfig();
             logger.info("更新代理服务器 [{}]：{}:{}", index, server.getHost(), server.getPort());
@@ -188,9 +203,19 @@ public class ConfigService {
         for (int i = 0; i < config.getRules().size(); i++) {
             ProxyRule existingRule = config.getRules().get(i);
             if (id.equals(existingRule.getId())) {
-                rule.setId(id);
-                rule.setUpdateTime(System.currentTimeMillis());
-                config.getRules().set(i, rule);
+                // 更新现有对象的属性值，而不是替换对象引用
+                existingRule.setAppName(rule.getAppName());
+                existingRule.setAppPath(rule.getAppPath());
+                existingRule.setAction(rule.getAction());
+                existingRule.setProxyServerIndex(rule.getProxyServerIndex());
+                existingRule.setProxyServerId(rule.getProxyServerId());
+                existingRule.setProtocol(rule.getProtocol());
+                existingRule.setEnabled(rule.getEnabled());
+                existingRule.setDescription(rule.getDescription());
+                existingRule.setTargetHosts(rule.getTargetHosts());
+                existingRule.setTargetPorts(rule.getTargetPorts());
+                existingRule.setPriority(rule.getPriority());
+                existingRule.setUpdateTime(System.currentTimeMillis());
                 
                 try {
                     saveConfig();
