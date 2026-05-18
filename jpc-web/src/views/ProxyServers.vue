@@ -11,57 +11,111 @@
         </div>
       </template>
       
-      <el-table :data="servers" stripe style="width: 100%">
-        <el-table-column prop="host" label="主机地址" width="180" />
-        <el-table-column prop="port" label="端口" width="80" />
-        <el-table-column prop="protocol" label="协议类型" width="100">
-          <template #default="{ row }">
-            <el-tag type="success">{{ row.protocol }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="authEnabled" label="启用认证" width="100">
-          <template #default="{ row }">
-            <el-tag :type="row.authEnabled ? 'success' : 'info'">
-              {{ row.authEnabled ? '是' : '否' }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="username" label="用户名" width="120" />
-        <el-table-column prop="enabled" label="状态" width="100">
-          <template #default="{ row }">
-            <el-tag :type="row.enabled ? 'success' : 'danger'">
-              {{ row.enabled ? '启用' : '禁用' }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="remark" label="备注" />
-        <el-table-column label="操作" width="300">
-          <template #default="{ row, $index }">
-            <el-button 
-              type="primary" 
-              size="small" 
-              @click="editServer($index)"
-            >
-              编辑
-            </el-button>
-            <el-button 
-              type="info"
-              size="small"
-              @click="testServerConnection(row)"
-              :loading="testingIndex === $index"
-            >
-              测试连接
-            </el-button>
-            <el-button
-              type="danger"
-              size="small" 
-              @click="deleteServer($index)"
-            >
-              删除
-            </el-button>
-          </template>
-        </el-table-column>
-      </el-table>
+      <!-- 代理服务器卡片列表 -->
+      <div class="server-cards-container">
+        <el-row :gutter="12">
+          <el-col 
+            v-for="(server, index) in servers" 
+            :key="index" 
+            :xs="12" 
+            :sm="8" 
+            :md="6" 
+            :lg="4"
+            style="margin-bottom: 12px;"
+          >
+            <el-card class="server-card" shadow="hover">
+              <template #header>
+                <div class="card-header">
+                  <div class="server-info">
+                    <span class="server-title">{{ server.host }}:{{ server.port }}</span>
+                    <el-button 
+                      type="primary" 
+                      link 
+                      size="small"
+                      @click="copyServerAddress(server)"
+                      class="copy-btn"
+                    >
+                      <el-icon><DocumentCopy /></el-icon>
+                    </el-button>
+                  </div>
+                  <el-tag 
+                    :type="server.enabled ? 'success' : 'danger'" 
+                    size="small"
+                  >
+                    {{ server.enabled ? '启用' : '禁用' }}
+                  </el-tag>
+                </div>
+              </template>
+              
+              <div class="card-content">
+                <div class="info-row">
+                  <div class="info-item-inline">
+                    <span class="label">协议:</span>
+                    <el-tag type="success" size="small">{{ server.protocol }}</el-tag>
+                  </div>
+                  
+                  <div class="info-item-inline">
+                    <span class="label">认证:</span>
+                    <el-tag :type="server.authEnabled ? 'success' : 'info'" size="small">
+                      {{ server.authEnabled ? '是' : '否' }}
+                    </el-tag>
+                  </div>
+                  
+                  <div v-if="server.authEnabled && server.username" class="info-item-inline">
+                    <span class="label">用户:</span>
+                    <span class="value-inline">{{ server.username }}</span>
+                  </div>
+                </div>
+                
+                <div v-if="server.remark" class="info-item remark-item">
+                  <span class="label">备注:</span>
+                  <span class="value">{{ server.remark }}</span>
+                </div>
+              </div>
+              
+              <template #footer>
+                <div class="card-actions">
+                  <el-button 
+                    type="primary" 
+                    size="small" 
+                    @click="editServer(index)"
+                  >
+                    编辑
+                  </el-button>
+                  <el-button 
+                    type="warning"
+                    size="small"
+                    @click="cloneServer(index)"
+                  >
+                    克隆
+                  </el-button>
+                  <el-button 
+                    type="info"
+                    size="small"
+                    @click="testServerConnection(server, index)"
+                    :loading="testingIndex === index"
+                  >
+                    测试连接
+                  </el-button>
+                  <el-button
+                    type="danger"
+                    size="small" 
+                    @click="deleteServer(index)"
+                  >
+                    删除
+                  </el-button>
+                </div>
+              </template>
+            </el-card>
+          </el-col>
+        </el-row>
+        
+        <!-- 空状态提示 -->
+        <el-empty 
+          v-if="servers.length === 0" 
+          description="暂无代理服务器，请点击右上角添加"
+        />
+      </div>
     </el-card>
     
     <!-- 下半部分：代理规则配置 -->
@@ -117,7 +171,7 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="360" fixed="right">
+        <el-table-column label="操作" width="420" fixed="right">
           <template #default="{ row, $index }">
             <el-button 
               type="primary" 
@@ -125,6 +179,13 @@
               @click="editRule($index)"
             >
               编辑
+            </el-button>
+            <el-button 
+              type="warning"
+              size="small" 
+              @click="cloneRule($index)"
+            >
+              克隆
             </el-button>
             <el-button 
               :type="row.enabled ? 'warning' : 'success'" 
@@ -392,7 +453,7 @@
 <script setup>
 import { ref, onMounted, computed, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowUp, ArrowDown, FolderOpened } from '@element-plus/icons-vue'
+import { ArrowUp, ArrowDown, FolderOpened, DocumentCopy } from '@element-plus/icons-vue'
 import { getProxyServers, addProxyServer, updateProxyServer, deleteProxyServer, testProxyConnection, getRules, addRule, updateRule, deleteRule } from '@/api'
 
 // 代理服务器相关
@@ -631,6 +692,32 @@ const deleteServer = async (index) => {
   }
 }
 
+// 克隆服务器
+const cloneServer = (index) => {
+  const server = servers.value[index]
+  isEditServer.value = false
+  editingServerIndex.value = -1
+  openedFromRuleDialog.value = false
+  // 复制服务器配置，但清空备注并添加克隆标记
+  form.value = {
+    host: server.host || '',
+    port: server.port || 8080,
+    protocol: server.protocol || 'SOCKS5',
+    username: server.username || '',
+    password: server.password || '',
+    authEnabled: server.authEnabled !== undefined ? server.authEnabled : false,
+    userId: server.userId || '',
+    socks4a: server.socks4a !== undefined ? server.socks4a : false,
+    remark: server.remark ? `${server.remark} (克隆)` : '(克隆)',
+    testAddress: server.testAddress || '',
+    enabled: server.enabled !== undefined ? server.enabled : true,
+    connectTimeout: server.connectTimeout || 10000,
+    readTimeout: server.readTimeout || 30000
+  }
+  serverDialogVisible.value = true
+  ElMessage.info('已复制配置，请修改后保存为新服务器')
+}
+
 // ==================== 规则管理函数 ====================
 
 // 加载规则列表
@@ -757,6 +844,27 @@ const deleteRuleLocal = async (index) => {
       ElMessage.error('删除失败')
     }
   }
+}
+
+// 克隆规则
+const cloneRule = (index) => {
+  const rule = rules.value[index]
+  isEditRule.value = false
+  editingRuleIndex.value = -1
+  // 复制规则配置，添加克隆标记到描述中
+  ruleForm.value = {
+    appName: rule.appName || '',
+    appPath: rule.appPath || '',
+    action: rule.action || 'PROXY',
+    protocol: rule.protocol || 'SOCKS5',
+    proxyServerIndex: rule.proxyServerIndex !== undefined ? rule.proxyServerIndex : -1,
+    targetHosts: rule.targetHosts || '',
+    targetPorts: rule.targetPorts || '',
+    description: rule.description ? `${rule.description} (克隆)` : '(克隆)',
+    enabled: rule.enabled !== undefined ? rule.enabled : true
+  }
+  ruleDialogVisible.value = true
+  ElMessage.info('已复制配置，请修改后保存为新规则')
 }
 
 // 上移规则
@@ -1071,6 +1179,30 @@ const handleAppNameSelect = (event) => {
   event.target.value = ''
 }
 
+// 复制服务器地址
+const copyServerAddress = async (server) => {
+  const address = `${server.host}:${server.port}`
+  try {
+    await navigator.clipboard.writeText(address)
+    ElMessage.success(`已复制: ${address}`)
+  } catch (error) {
+    // 降级方案：使用传统方法复制
+    const textarea = document.createElement('textarea')
+    textarea.value = address
+    textarea.style.position = 'fixed'
+    textarea.style.opacity = '0'
+    document.body.appendChild(textarea)
+    textarea.select()
+    try {
+      document.execCommand('copy')
+      ElMessage.success(`已复制: ${address}`)
+    } catch (err) {
+      ElMessage.error('复制失败')
+    }
+    document.body.removeChild(textarea)
+  }
+}
+
 onMounted(() => {
   loadServers()
   loadRules()
@@ -1080,5 +1212,140 @@ onMounted(() => {
 <style scoped>
 .proxy-config {
   padding: 0;
+}
+
+.server-cards-container {
+  min-height: 200px;
+}
+
+.server-card {
+  height: 100%;
+  transition: all 0.3s ease;
+  border-radius: 6px;
+}
+
+.server-card :deep(.el-card__header) {
+  padding: 10px 12px;
+}
+
+.server-card :deep(.el-card__body) {
+  padding: 8px 12px;
+}
+
+.server-card :deep(.el-card__footer) {
+  padding: 8px 12px;
+}
+
+.server-card:hover {
+  transform: translateY(-5px);
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.1);
+}
+
+.card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.server-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.server-title {
+  font-weight: bold;
+  font-size: 14px;
+  color: #303133;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.copy-btn {
+  flex-shrink: 0;
+  padding: 2px;
+}
+
+.card-content {
+  padding: 5px 0;
+}
+
+.info-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 6px;
+  padding: 3px 0;
+  border-bottom: 1px solid #f5f5f5;
+  min-height: 24px;
+  flex-wrap: wrap;
+}
+
+.info-item-inline {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.value-inline {
+  color: #909399;
+  font-size: 12px;
+  max-width: 80px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.info-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+  padding: 3px 0;
+  border-bottom: 1px solid #f5f5f5;
+  min-height: 24px;
+}
+
+.info-item:last-child {
+  border-bottom: none;
+  margin-bottom: 0;
+}
+
+.remark-item {
+  margin-top: 4px;
+}
+
+.label {
+  font-weight: 500;
+  color: #606266;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.value {
+  color: #909399;
+  font-size: 12px;
+  text-align: right;
+  max-width: 100px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  margin-left: 8px;
+}
+
+.card-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.card-actions .el-button {
+  flex: 1;
+  padding: 5px 8px;
+  font-size: 12px;
 }
 </style>
