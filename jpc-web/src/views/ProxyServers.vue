@@ -38,12 +38,14 @@
                       <el-icon><DocumentCopy /></el-icon>
                     </el-button>
                   </div>
-                  <el-tag 
-                    :type="server.enabled ? 'success' : 'danger'" 
+                  <el-switch
+                    :model-value="server.enabled"
+                    @change="toggleServerStatus(index, !server.enabled)"
+                    :active-text="'启用'"
+                    :inactive-text="'禁用'"
+                    inline-prompt
                     size="small"
-                  >
-                    {{ server.enabled ? '启用' : '禁用' }}
-                  </el-tag>
+                  />
                 </div>
               </template>
               
@@ -718,6 +720,36 @@ const cloneServer = (index) => {
   ElMessage.info('已复制配置，请修改后保存为新服务器')
 }
 
+// 切换服务器启用/禁用状态
+const toggleServerStatus = async (index, newStatus) => {
+  const server = servers.value[index]
+  const action = newStatus ? '启用' : '禁用'
+  
+  try {
+    await ElMessageBox.confirm(`确定要${action}此代理服务器吗？`, '提示', {
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
+      type: 'warning'
+    })
+    
+    // 更新本地状态
+    server.enabled = newStatus
+    
+    // 调用后端 API 更新状态
+    await updateProxyServer(String(index), { ...server })
+    
+    ElMessage.success(`${action}成功`)
+  } catch (error) {
+    if (error !== 'cancel') {
+      console.error('更新状态失败:', error)
+      ElMessage.error('更新状态失败')
+      // 重新加载以恢复正确状态
+      loadServers()
+    }
+    // 用户取消时不做任何操作，开关状态保持不变
+  }
+}
+
 // ==================== 规则管理函数 ====================
 
 // 加载规则列表
@@ -910,12 +942,20 @@ const moveRuleDown = async (index) => {
 // 切换规则启用/停用状态
 const toggleRuleStatus = async (index) => {
   const rule = rules.value[index]
+  const action = rule.enabled ? '启用' : '停用'
+  
   if (!rule.id) {
     ElMessage.error('规则 ID 不存在')
     return
   }
   
   try {
+    await ElMessageBox.confirm(`确定要${action}此规则吗？`, '提示', {
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
+      type: 'warning'
+    })
+    
     const newStatus = !rule.enabled
     // 调用后端 API 更新状态
     await updateRule(rule.id, { ...rule, enabled: newStatus })
@@ -923,12 +963,14 @@ const toggleRuleStatus = async (index) => {
     // 更新本地数据
     rules.value[index].enabled = newStatus
     
-    ElMessage.success(newStatus ? '已启用' : '已停用')
+    ElMessage.success(`${action}成功`)
   } catch (error) {
-    console.error('更新状态失败:', error)
-    ElMessage.error('更新状态失败')
-    // 重新加载以恢复正确状态
-    loadRules()
+    if (error !== 'cancel') {
+      console.error('更新状态失败:', error)
+      ElMessage.error('更新状态失败')
+      // 重新加载以恢复正确状态
+      loadRules()
+    }
   }
 }
 
