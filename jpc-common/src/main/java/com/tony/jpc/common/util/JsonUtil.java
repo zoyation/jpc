@@ -96,7 +96,7 @@ public class JsonUtil {
         JpcConfig config = readFromJsonFile(configPath, JpcConfig.class);
         if (config == null) {
             // 如果配置文件不存在，创建默认配置
-            config = JpcConfig.builder().build();
+            config = new JpcConfig();
             saveConfig(config, configDir);
         }
         return config;
