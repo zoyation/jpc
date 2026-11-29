@@ -9,7 +9,7 @@
               <h1 class="system-title">JPC - Java Proxy Client</h1>
               <el-tag type="success" size="large" class="version-tag">v1.0.0</el-tag>
             </div>
-            <p class="system-description">一款基于 Java 开发的智能代理客户端，支持多协议代理、P2P穿透、流量监控和应用级网络拦截</p>
+            <p class="system-description">一款基于 Java 开发的智能代理客户端，支持多协议代理、流量监控和应用级网络拦截</p>
           </div>
         </div>
       </el-header>

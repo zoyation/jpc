@@ -12,7 +12,7 @@
       </template>
       <p class="intro-text">
         JPC (Java Proxy Client) 是一款基于 Java 开发的智能代理客户端，提供强大的网络代理、流量监控和应用级网络拦截功能。
-        它支持跨平台部署，提供 Web 配置界面，并能与 JRP (Java Reverse Proxy) 结合实现 P2P 打洞直连，为用户提供灵活、高效的网络代理解决方案。
+        它支持跨平台部署，提供 Web 配置界面，能与 JRP (Java Reverse Proxy) 结合实现内网访问，为用户提供灵活、高效的网络代理解决方案。
       </p>
     </el-card>
 
@@ -51,8 +51,8 @@
             <div class="feature-icon">
               <el-icon size="40" color="#667eea"><Connection /></el-icon>
             </div>
-            <h3>P2P 打洞直连</h3>
-            <p>支持与 JRP 结合使用，通过 NAT 穿透技术实现点对点直连，降低延迟，提升性能</p>
+            <h3>JRP 内网访问</h3>
+            <p>与 JRP 结合使用，通过 JRP 内网穿透将内网服务暴露到公网，JPC 按代理规则安全访问内网资源</p>
           </div>
         </el-col>
       </el-row>
@@ -159,7 +159,7 @@
               <el-tag size="large" type="danger">SOCKS5</el-tag>
               <el-tag size="large" type="danger">SOCKS4</el-tag>
               <el-tag size="large" type="danger">HTTP Connect</el-tag>
-              <el-tag size="large" type="danger">JRP P2P</el-tag>
+              <el-tag size="large" type="danger">JRP 内网穿透</el-tag>
             </div>
           </div>
         </div>
@@ -170,7 +170,7 @@
             <li><strong>应用层（Vue 3 + Element Plus）：</strong>提供 Web 管理界面，用户可通过浏览器配置代理规则、查看流量统计，采用现代化的前端技术栈实现响应式交互</li>
             <li><strong>核心层（Vert.x + Netty）：</strong>处理代理连接、规则匹配、流量记录等核心业务逻辑，基于高性能异步框架实现高并发处理能力</li>
             <li><strong>网络拦截层：</strong>根据不同操作系统使用相应的网络拦截技术（WinDivert/Netfilter/PF），通过 JNA 调用底层库捕获应用网络流量</li>
-            <li><strong>代理服务器层：</strong>支持多种代理协议（SOCKS5/SOCKS4/HTTP Connect），可连接远程代理服务器或通过 JRP 实现 P2P 直连</li>
+            <li><strong>代理服务器层：</strong>支持多种代理协议（SOCKS5/SOCKS4/HTTP Connect），可连接远程代理服务器，或结合 JRP 内网穿透访问内网服务</li>
           </ul>
         </div>
       </div>
@@ -203,8 +203,8 @@
           type="success"
         >
           <el-card>
-            <h4>远程办公网络优化</h4>
-            <p>远程办公时，通过 JPC + JRP 的 P2P 打洞技术，可以直接连接到公司内网资源，无需复杂的 VPN 配置，降低延迟，提升访问速度。</p>
+            <h4>远程办公内网访问</h4>
+            <p>远程办公时，通过 JPC + JRP 结合实现内网访问，按代理规则安全连接公司内网资源，无需复杂的 VPN 配置，部署简单、访问稳定。</p>
           </el-card>
         </el-timeline-item>
         

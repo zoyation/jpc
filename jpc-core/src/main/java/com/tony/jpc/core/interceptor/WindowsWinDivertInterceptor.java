@@ -1,5 +1,6 @@
 package com.tony.jpc.core.interceptor;
 
+import com.sun.jna.Native;
 import com.sun.jna.Pointer;
 import com.sun.jna.platform.win32.Kernel32;
 import com.sun.jna.platform.win32.Psapi;
@@ -241,6 +242,8 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         // "outbound and tcp.DstPort == 80" - 只捕获出站 HTTP 流量
 
         logger.info("WinDivert 过滤规则: {}", filter);
+        logger.info("WinDivert DLL: {}, 驱动: {}",
+                WinDivertLoader.getDllFile(), WinDivertLoader.getSysFile());
 
         // 调用 WinDivertOpen
         // layer: WINDIVERT_LAYER_NETWORK = 0 (网络层)
@@ -258,7 +261,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         // 检查句柄是否为 INVALID_HANDLE_VALUE (-1)
         // 注意：WinDivertOpen 失败时返回 INVALID_HANDLE_VALUE，而不是 NULL
         if (winDivertHandle == null) {
-            int errorCode = Kernel32.INSTANCE.GetLastError();
+            int errorCode = getLastError();
             String errorMsg = getWinDivertErrorMessage(errorCode);
             logger.error("WinDivertOpen 返回 NULL - 错误代码: {}, 错误信息: {}", errorCode, errorMsg);
             throw new IOException("WinDivertOpen 失败: " + errorMsg + " (错误代码: " + errorCode + ")");
@@ -268,15 +271,18 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         logger.debug("WinDivertOpen 返回句柄值: {}", handleValue);
 
         if (handleValue == -1L) {
-            int errorCode = Kernel32.INSTANCE.GetLastError();
+            int errorCode = getLastError();
             String errorMsg = getWinDivertErrorMessage(errorCode);
             logger.error("WinDivertOpen 返回无效句柄 (INVALID_HANDLE_VALUE) - 错误代码: {}, 错误信息: {}", errorCode, errorMsg);
             logger.error("可能的原因：");
             logger.error("1. 没有以管理员权限运行");
-            logger.error("2. WinDivert 驱动未正确安装");
-            logger.error("3. 过滤规则语法错误");
-            logger.error("4. WinDivert.dll 版本不匹配");
-            logger.error("5. WinDivert.sys 驱动签名验证失败");
+            logger.error("2. WinDivert 服务残留，ImagePath 指向已删除的驱动文件（错误 3）");
+            logger.error("3. WinDivert.sys 被安全软件拦截或驱动签名验证失败");
+            logger.error("4. 过滤规则语法错误");
+            logger.error("5. 已加载其他版本的 WinDivert 驱动，版本不匹配");
+            if (errorCode == 3) {
+                logger.error("可用管理员命令检查残留服务: sc query WinDivert & sc qc WinDivert");
+            }
             winDivertHandle = null;
             throw new IOException("WinDivertOpen 失败: " + errorMsg + " (错误代码: " + errorCode + ")");
         }
@@ -312,7 +318,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             if (setResult) {
                 logger.info("WinDivert 队列长度已设置为 32768");
             } else {
-                int errorCode = Kernel32.INSTANCE.GetLastError();
+                int errorCode = getLastError();
                 logger.warn("设置 WinDivert 队列长度失败 - 错误代码: {}", errorCode);
             }
 
@@ -449,7 +455,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         );
 
         if (!success) {
-            int errorCode = Kernel32.INSTANCE.GetLastError();
+            int errorCode = getLastError();
 
             // ERROR_IO_PENDING (997) 表示异步操作未完成，继续等待
             // 这不是错误，但 WinDivertRecv 是阻塞调用，不应该返回这个错误
@@ -1103,7 +1109,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         );
 
         if (!success) {
-            int errorCode = Kernel32.INSTANCE.GetLastError();
+            int errorCode = getLastError();
             logger.error("WinDivertSend 失败 - 错误代码: {}, 错误信息: {}, 发送长度: {}, 数据包长度: {}",
                     errorCode, getWinDivertErrorMessage(errorCode), sendLen[0], length);
 
@@ -1129,28 +1135,47 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
     }
 
     /**
+     * 读取最近一次 JNA 调用的 Windows 错误码。
+     * 不能用 Kernel32.INSTANCE.GetLastError()：JNA 自身调用会覆盖线程的 last-error，
+     * 必须使用 Native.getLastError() 才能拿到 WinDivert 调用产生的真实错误码。
+     */
+    private int getLastError() {
+        return Native.getLastError();
+    }
+
+    /**
      * 获取 WinDivert 错误消息
      */
     private String getWinDivertErrorMessage(int errorCode) {
         switch (errorCode) {
             case 2:
                 return "文件未找到（WinDivert.dll 或 WinDivert.sys 不存在）";
+            case 3:
+                return "路径未找到（WinDivert 服务 ImagePath 指向的驱动文件不存在，或驱动被安全软件拦截）";
             case 5:
                 return "访问被拒绝（需要管理员权限）";
             case 87:
                 return "参数错误（过滤规则语法错误或参数无效）";
             case 123:
                 return "文件名、目录名或卷标语法不正确";
-            case 997:
-                return "重叠 I/O 操作正在进行中（正常情况）";
-            case 998:
-                return "内存访问无效";
             case 126:
                 return "模块未找到（WinDivert.dll 依赖项缺失）";
             case 127:
                 return "过程入口点未找到（WinDivert.dll 版本不匹配）";
             case 577:
                 return "无法加载驱动（WinDivert.sys 签名验证失败或版本不兼容）";
+            case 654:
+                return "驱动版本不兼容（系统已加载其他版本的 WinDivert 驱动）";
+            case 997:
+                return "重叠 I/O 操作正在进行中（正常情况）";
+            case 998:
+                return "内存访问无效";
+            case 1060:
+                return "WinDivert 驱动服务不存在（使用了 NO_INSTALL 标志）";
+            case 1275:
+                return "驱动被阻止加载（安全软件拦截或虚拟化环境不支持）";
+            case 1753:
+                return "Base Filtering Engine 服务被禁用";
             default:
                 return "未知错误 (代码: " + errorCode + ")";
         }
