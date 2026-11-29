@@ -308,7 +308,7 @@
         >
           <p>JPC（Java Proxy Client）可以与 JRP（Java Reverse Proxy）结合使用，实现更强大的网络功能：</p>
           <ul>
-            <li><strong>P2P 打洞直连：</strong>JPC 利用 JRP 的穿透能力，实现 P2P 打洞，建立直连通道，降低延迟</li>
+            <li><strong>结合 JRP 实现内网访问：</strong>JPC 利用 JRP 的服务端中转穿透能力访问内网资源，无需复杂 VPN 配置，部署简单、访问稳定</li>
             <li><strong>内网服务代理：</strong>通过 JRP 将内网服务进行 SOCKS/HTTP/HTTPS 正向代理穿透后，JPC 可以配置代理服务信息、代理规则实现通过内网地址访问这些服务</li>
             <li><strong>灵活的网络方案：</strong>JPC 负责应用级代理和流量控制，JRP 负责内网穿透，两者配合提供完整的网络解决方案</li>
           </ul>
@@ -320,7 +320,7 @@
             <el-col :span="12">
               <div class="benefit-item">
                 <el-icon size="24" color="#67c23a"><CircleCheck /></el-icon>
-                <span>低延迟 P2P 连接</span>
+                <span>便捷的内网访问</span>
               </div>
             </el-col>
             <el-col :span="12">
