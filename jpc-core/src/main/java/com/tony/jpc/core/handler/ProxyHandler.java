@@ -27,14 +27,14 @@ public class ProxyHandler extends ChannelInboundHandlerAdapter {
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
         if (msg instanceof ByteBuf) {
             ByteBuf buf = (ByteBuf) msg;
-            // 记录流量统计
-            TrafficRecorder.recordTraffic(appName, buf.readableBytes(), 0);
-            
-            // 转发到远程服务器
-            ctx.writeAndFlush(msg);
+            // 记录下载流量（代理服务器返回的响应数据）
+            TrafficRecorder.recordTraffic(appName, 0, buf.readableBytes());
             
             logger.debug("收到来自 {}:{} 的数据，大小：{} bytes", 
                 remoteHost, remotePort, buf.readableBytes());
+            
+            // 继续传递给下一个 inbound 处理器（如 ProxyDataForwarder 注入回网络栈）
+            ctx.fireChannelRead(msg);
         } else {
             super.channelRead(ctx, msg);
         }

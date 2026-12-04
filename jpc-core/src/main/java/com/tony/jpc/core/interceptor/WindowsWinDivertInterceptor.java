@@ -9,12 +9,12 @@ import com.tony.jpc.common.constant.JpcConstants;
 import com.tony.jpc.common.model.ProxyRule;
 import com.tony.jpc.common.model.ProxyServerConfig;
 import com.tony.jpc.core.interceptor.windivert.WinDivertLibrary;
+import com.tony.jpc.core.proxy.PacketInjector;
 import com.tony.jpc.core.proxy.ProxyClient;
-import com.tony.jpc.core.proxy.ProxyDataForwarder;
 import com.tony.jpc.core.proxy.Socks5UdpRelayManager;
+import com.tony.jpc.core.proxy.TcpProxySession;
 import com.tony.jpc.core.util.ProcessInfoUtil;
 import com.tony.jpc.core.util.WinDivertLoader;
-import io.netty.channel.Channel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -25,7 +25,6 @@ import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -74,14 +73,14 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
     private Map<String, Socks5UdpRelayManager> udpRelayManagerCache = new ConcurrentHashMap<>();
 
     /**
-     * 本地代理服务器缓存 (key: localPort, value: ProxyServer)
+     * TCP 代理会话缓存 (key: 64位 (srcPort,dstIp,dstPort), value: TcpProxySession)
      */
-    private Map<Integer, ProxyServerConfig> localProxyMap = new ConcurrentHashMap<>();
+    private Map<Long, TcpProxySession> tcpSessions = new ConcurrentHashMap<>();
 
     /**
-     * 本地代理服务器实例缓存 (key: localPort, value: Netty Server)
+     * 数据包注入器（把响应数据注入回网络栈）
      */
-    private Map<Integer, io.netty.bootstrap.ServerBootstrap> localProxyServers = new ConcurrentHashMap<>();
+    private PacketInjector packetInjector;
 
     /**
      * 端口到进程ID的映射缓存 (key: localPort_remoteAddr_remotePort, value: processId)
@@ -104,15 +103,52 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
     private long lastPortMapUpdateTime = 0;
 
     /**
-     * 端口映射更新间隔（毫秒）
+     * 端口映射更新默认间隔（毫秒）
      */
-    private static final long PORT_MAP_UPDATE_INTERVAL = 500; // 降低到500ms以提高响应速度
+    private static final long DEFAULT_PORT_MAP_UPDATE_INTERVAL = 500;
+
+    /**
+     * 端口映射更新间隔（毫秒），可通过 setPortMapUpdateInterval 调整。
+     * 过小会增加 GetExtendedTcpTable 调用频率，过大会降低新连接 PID 命中率。
+     */
+    private volatile long portMapUpdateInterval = DEFAULT_PORT_MAP_UPDATE_INTERVAL;
+
+    /**
+     * 端口映射未命中时立即刷新的节流间隔（毫秒）
+     */
+    private static final long PORT_MAP_REFRESH_THROTTLE_MS = 100;
+
+    /**
+     * 进程信息缓存 (key: processId, value: 进程名和路径)
+     */
+    private final Map<Integer, ProcessInfo> processInfoCache = new ConcurrentHashMap<>();
+
+    /**
+     * 进程信息缓存最大大小
+     */
+    private static final int PROCESS_INFO_CACHE_MAX_SIZE = 5000;
+
+    /**
+     * 直连连接缓存 (key: 64位 (srcPort,dstIp,dstPort), value: true 表示该连接无需代理)
+     */
+    private final Map<Long, Boolean> directConnectionCache = new ConcurrentHashMap<>();
+
+    /**
+     * 直连连接缓存最大大小
+     */
+    private static final int DIRECT_CONNECTION_CACHE_MAX_SIZE = 10000;
 
     /**
      * 拦截线程
      */
     private Thread interceptThread;
     WinDivertLibrary instance;
+
+    /** 接收长度输出参数（复用，避免每包分配） */
+    private final int[] recvLenHolder = new int[1];
+
+    /** 发送长度输出参数（复用，避免每包分配） */
+    private final int[] sendLenHolder = new int[1];
 
     public WindowsWinDivertInterceptor(List<ProxyRule> rules, List<ProxyServerConfig> proxyServers) {
         this.rules = rules;
@@ -199,7 +235,18 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
      */
     public void clearRuleMatchCache() {
         ruleMatchCache.clear();
+        directConnectionCache.clear();  // 规则变更，直连决策缓存一并失效
         logger.info("规则匹配缓存已清空");
+    }
+
+    /**
+     * 设置端口映射刷新间隔（毫秒）。
+     */
+    public void setPortMapUpdateInterval(long intervalMs) {
+        if (intervalMs > 0) {
+            this.portMapUpdateInterval = intervalMs;
+            logger.info("端口映射刷新间隔已设置为 {} ms", intervalMs);
+        }
     }
 
     /**
@@ -288,6 +335,9 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         }
 
         logger.info("WinDivert 句柄打开成功: {} (native value: {})", winDivertHandle, handleValue);
+
+        // 初始化数据包注入器
+        packetInjector = new PacketInjector(instance, winDivertHandle);
 
         // 可选：配置 WinDivert 参数
         configureWinDivertParams();
@@ -443,14 +493,13 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         // 重置缓冲区：position=0, limit=capacity
         buffer.clear();
 
-        int[] recvLen = new int[1];
         // 注意：参数顺序必须与 C 语言原型一致
         // WinDivertRecv(handle, pPacket, packetLen, pRecvLen, pAddr)
         boolean success = instance.WinDivertRecv(
                 winDivertHandle,
                 buffer,
                 buffer.capacity(),  // 缓冲区最大容量
-                recvLen,            // 输出：实际接收的字节数
+                recvLenHolder,      // 输出：实际接收的字节数
                 address             // 输出：数据包地址信息
         );
 
@@ -481,16 +530,16 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         }
 
         // 验证接收长度
-        if (recvLen[0] <= 0) {
-            logger.warn("WinDivertRecv 返回无效长度: {}", recvLen[0]);
+        if (recvLenHolder[0] <= 0) {
+            logger.warn("WinDivertRecv 返回无效长度: {}", recvLenHolder[0]);
             return -1;
         }
 
         // 设置 ByteBuffer 的 limit 为实际接收的数据长度
-        buffer.limit(recvLen[0]);
+        buffer.limit(recvLenHolder[0]);
 
-        logger.debug("WinDivertRecv 成功 - 接收长度: {}", recvLen[0]);
-        return recvLen[0];
+        logger.debug("WinDivertRecv 成功 - 接收长度: {}", recvLenHolder[0]);
+        return recvLenHolder[0];
     }
 
     /**
@@ -538,6 +587,17 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
                 return true;
             }
 
+            // 已判定直连的连接：直接放行，跳过 parsePacket 和进程识别
+            byte[] dstIpBytes = new byte[4];
+            for (int i = 0; i < 4; i++) {
+                dstIpBytes[i] = packet.get(16 + i);
+            }
+            int srcPort = packet.getShort(ipHeaderLength) & 0xFFFF;
+            if (Boolean.TRUE.equals(directConnectionCache.get(
+                    buildDirectKey(dstIpBytes, srcPort, dstPort)))) {
+                return true;
+            }
+
             // 如果目标地址是私有地址段，也可以考虑直接转发
             // 这里可以根据实际需求调整
 
@@ -568,10 +628,36 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
                 return;
             }
 
+            long connKey = buildDirectKey(packetInfo.dstIp.getAddress().getAddress(),
+                    packetInfo.srcIp.getPort(), packetInfo.dstIp.getPort());
+            // 直连缓存命中：该连接已判定无需代理，直接转发，跳过进程识别与规则匹配
+            if (Boolean.TRUE.equals(directConnectionCache.get(connKey))) {
+                sendPacket(packet, address, length);
+                return;
+            }
+
+            // 已建立代理会话的 TCP 连接：跳过进程识别和规则匹配，直接用会话路由
+            if ("TCP".equals(packetInfo.protocol)) {
+                TcpProxySession existingSession = tcpSessions.get(connKey);
+                if (existingSession != null) {
+                    handleTcpProxy(packetInfo, existingSession.getProxyClient(),
+                            existingSession.getTargetHost(), existingSession.getTargetPort(),
+                            packet, length, existingSession.getAppName(), address);
+                    return;
+                }
+            }
+
             // 获取进程ID：通过端口映射表查找
             int processId = getProcessIdByPort(packetInfo.srcIp.getPort(), packetInfo.dstIp);
-            String appName = getProcessName(processId);
-            String appPath = getProcessPath(processId);
+            ProcessInfo procInfo = getProcessInfo(processId);
+            String appName = procInfo.name;
+            String appPath = procInfo.path;
+
+            // 仅对新连接提取 HTTP URL（已建立的直连/代理连接在上面已短路，不会走到这里）
+            if (packetInfo.url == null && "TCP".equals(packetInfo.protocol) && length > packetInfo.payloadStart) {
+                packetInfo.url = extractHttpUrl(packet, packetInfo.payloadStart, length,
+                        packetInfo.dstIp.getPort(), packetInfo.dstIp);
+            }
 
             logger.debug("拦截到{}数据包：进程ID={}, 应用={}, 路径={}, URL={}",
                     packetInfo.protocol, processId, appName, appPath, packetInfo.url);
@@ -596,12 +682,13 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
 
                 if (proxyServer != null && proxyServer.getEnabled()) {
                     // 通过代理服务器转发（支持TCP和UDP）
-                    forwardViaProxy(packetInfo, proxyServer, address, packet, length);
+                    forwardViaProxy(packetInfo, proxyServer, address, packet, length, appName);
                     return;
                 }
             }
 
-            // 不需要代理，直接转发
+            // 不需要代理，缓存直连决策并直接转发
+            cacheDirectConnection(connKey);
             sendPacket(packet, address, length);
 
         } catch (Exception e) {
@@ -693,10 +780,13 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
                 return null;
             }
 
-            // 尝试从 TCP payload 中提取 HTTP URL
-            if (length > info.payloadStart) {
-                info.url = extractHttpUrl(packet, info.payloadStart, length, dstPort, info.dstIp);
-            }
+            // 提取 TCP 序号、确认号和标志位
+            packet.position(ipHeaderLength + 4);
+            info.tcpSeq = packet.getInt() & 0xFFFFFFFFL;
+            packet.position(ipHeaderLength + 8);
+            info.tcpAck = packet.getInt() & 0xFFFFFFFFL;
+            packet.position(ipHeaderLength + 13);
+            info.tcpFlags = packet.get() & 0xFF;
 
         } else if (protocol == 17) { // UDP
             info.protocol = "UDP";
@@ -842,7 +932,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
      */
     private void forwardViaProxy(PacketInfo packetInfo, ProxyServerConfig proxyServer,
                                  WinDivertLibrary.WINDIVERT_ADDRESS address,
-                                 ByteBuffer packet, int length) {
+                                 ByteBuffer packet, int length, String appName) {
         String targetHost = packetInfo.dstIp.getHostString();
         int targetPort = packetInfo.dstIp.getPort();
         String protocol = packetInfo.protocol;
@@ -860,7 +950,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
 
             if ("TCP".equals(protocol)) {
                 // TCP 代理：建立连接并转发数据
-                handleTcpProxy(packetInfo, proxyClient, targetHost, targetPort, packet, length);
+                handleTcpProxy(packetInfo, proxyClient, targetHost, targetPort, packet, length, appName, address);
             } else if ("UDP".equals(protocol)) {
                 // UDP 代理：无连接，直接转发数据报
                 handleUdpProxy(packetInfo, proxyClient, targetHost, targetPort, packet, length);
@@ -878,48 +968,89 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
      */
     private void handleTcpProxy(PacketInfo packetInfo, ProxyClient proxyClient,
                                 String targetHost, int targetPort,
-                                ByteBuffer packet, int length) {
-        try {
-            // 异步建立代理连接
-            CompletableFuture<Channel> future = proxyClient.connect(targetHost, targetPort);
+                                ByteBuffer packet, int length, String appName,
+                                WinDivertLibrary.WINDIVERT_ADDRESS address) {
+        long sessionKey = buildDirectKey(packetInfo.dstIp.getAddress().getAddress(),
+                packetInfo.srcIp.getPort(), packetInfo.dstIp.getPort());
+        TcpProxySession session = tcpSessions.get(sessionKey);
 
-            future.thenAccept(channel -> {
-                logger.info("TCP代理连接建立: {} -> {}:{}",
-                        packetInfo.srcIp, targetHost, targetPort);
+        int flags = packetInfo.tcpFlags;
+        boolean isSyn = (flags & 0x02) != 0;
+        boolean isRst = (flags & 0x04) != 0;
+        boolean isFin = (flags & 0x01) != 0;
+        int payloadLen = length - packetInfo.payloadStart;
 
-                // 添加数据转发处理器，用于处理从目标服务器返回的响应
-                ProxyDataForwarder forwarder = new ProxyDataForwarder(
-                        instance,
-                        winDivertHandle,
-                        packetInfo.srcIp,
-                        packetInfo.dstIp,
-                        "TCP"
-                );
-                channel.pipeline().addLast(forwarder);
+        // RST：关闭会话并转发（通知对端）
+        if (isRst) {
+            if (session != null) {
+                session.onClientRst();
+                tcpSessions.remove(sessionKey);
+            }
+            sendPacket(packet, address, length);
+            return;
+        }
 
-                // 提取原始数据包中的 payload 数据
-                byte[] payload = extractPayload(packet, packetInfo);
+        // SYN：创建会话，由我们回 SYN-ACK 完成握手，不转发
+        if (isSyn) {
+            if (session == null) {
+                long clientIsNextSeq = (packetInfo.tcpSeq + 1) & 0xFFFFFFFFL;
+                session = new TcpProxySession(proxyClient, packetInjector,
+                        packetInfo.srcIp, packetInfo.dstIp,
+                        targetHost, targetPort, appName,
+                        () -> tcpSessions.remove(sessionKey),
+                        clientIsNextSeq);
+                tcpSessions.put(sessionKey, session);
+            }
+            // 回 SYN-ACK（SYN 重传时也重复回，保证握手可靠）
+            session.replySynAck();
+            return;
+        }
 
-                if (payload != null && payload.length > 0) {
-                    // 将原始请求数据通过代理 channel 发送到目标服务器
-                    io.netty.buffer.ByteBuf nettyBuf = channel.alloc().buffer(payload.length);
-                    nettyBuf.writeBytes(payload);
-                    channel.writeAndFlush(nettyBuf).addListener(f -> {
-                        if (f.isSuccess()) {
-                            logger.debug("成功通过代理发送请求数据: {} bytes", payload.length);
-                        } else {
-                            logger.error("通过代理发送请求数据失败", f.cause());
-                        }
-                    });
-                }
+        // 会话不存在（可能错过了 SYN），直接转发兜底
+        if (session == null) {
+            sendPacket(packet, address, length);
+            return;
+        }
 
-            }).exceptionally(throwable -> {
-                logger.error("TCP代理连接失败", throwable);
-                return null;
-            });
+        // 先处理数据（即使本包同时带 FIN，也要先把数据经代理转发出去）
+        if (payloadLen > 0) {
+            byte[] payload = extractPayload(packet, packetInfo);
+            if (payload != null && payload.length > 0) {
+                session.onClientData(packetInfo.tcpSeq, packetInfo.tcpAck, payload);
+            }
+        }
 
-        } catch (Exception e) {
-            logger.error("TCP代理连接异常", e);
+        // FIN：回 FIN-ACK 并关闭会话
+        if (isFin) {
+            session.onClientFin();
+            tcpSessions.remove(sessionKey);
+            return;
+        }
+
+        if (payloadLen > 0) {
+            return; // 纯数据包已处理
+        }
+
+        // 纯 ACK：MITM 模式下丢弃
+        session.onClientAck();
+    }
+
+    /**
+     * 构建连接的 64 位键：(srcPort, dstIp, dstPort)。
+     * 源 IP 是本地主机地址，对所有出站连接恒定，故省略；该三元组已能唯一标识一条连接。
+     */
+    private long buildDirectKey(byte[] dstIp, int srcPort, int dstPort) {
+        int dstIpInt = ((dstIp[0] & 0xFF) << 24) | ((dstIp[1] & 0xFF) << 16)
+                | ((dstIp[2] & 0xFF) << 8) | (dstIp[3] & 0xFF);
+        return ((long) srcPort << 48) | ((dstIpInt & 0xFFFFFFFFL) << 16) | (dstPort & 0xFFFFL);
+    }
+
+    /**
+     * 缓存直连决策（限制大小）。
+     */
+    private void cacheDirectConnection(long directKey) {
+        if (directConnectionCache.size() < DIRECT_CONNECTION_CACHE_MAX_SIZE) {
+            directConnectionCache.put(directKey, Boolean.TRUE);
         }
     }
 
@@ -1001,7 +1132,13 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             // 获取或创建 UDP 中继管理器
             String proxyServerKey = proxyServer.getHost() + ":" + proxyServer.getPort();
             Socks5UdpRelayManager relayManager = udpRelayManagerCache.computeIfAbsent(proxyServerKey, k -> {
-                Socks5UdpRelayManager manager = new Socks5UdpRelayManager(proxyServer);
+                Socks5UdpRelayManager manager = new Socks5UdpRelayManager(proxyServer,
+                        (clientAddr, targetAddr, data) -> {
+                            // 目标返回的 UDP 响应注入回原始客户端
+                            if (packetInjector != null) {
+                                packetInjector.injectUdp(targetAddr, clientAddr, data);
+                            }
+                        });
                 // 异步初始化
                 manager.initialize().exceptionally(ex -> {
                     logger.error("初始化 UDP 中继管理器失败", ex);
@@ -1011,8 +1148,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             });
 
             // 发送 UDP 数据包
-            int localPort = packetInfo.srcIp.getPort();
-            relayManager.sendUdpPacket(udpPayload, targetHost, targetPort, localPort);
+            relayManager.sendUdpPacket(packetInfo.srcIp, targetHost, targetPort, udpPayload);
 
             logger.debug("UDP 数据包已通过 SOCKS5 UDP ASSOCIATE 转发: {} bytes", udpPayload.length);
 
@@ -1099,19 +1235,18 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             logger.error("无效的数据包长度: {}", length);
             return;
         }
-        int[] sendLen = new int[1];
         boolean success = instance.WinDivertSend(
                 winDivertHandle,
                 packet,
                 length,
-                sendLen,
+                sendLenHolder,
                 address
         );
 
         if (!success) {
             int errorCode = getLastError();
             logger.error("WinDivertSend 失败 - 错误代码: {}, 错误信息: {}, 发送长度: {}, 数据包长度: {}",
-                    errorCode, getWinDivertErrorMessage(errorCode), sendLen[0], length);
+                    errorCode, getWinDivertErrorMessage(errorCode), sendLenHolder[0], length);
 
             // 如果是无效句柄错误，记录详细信息
             if (errorCode == 6) {
@@ -1120,16 +1255,16 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             }
         } else {
             // 验证发送长度
-            if (sendLen[0] != length) {
+            if (sendLenHolder[0] != length) {
                 logger.warn("WinDivertSend 发送长度不匹配 - 期望: {}, 实际: {}, 差值: {}",
-                        length, sendLen[0], length - sendLen[0]);
+                        length, sendLenHolder[0], length - sendLenHolder[0]);
 
                 // 如果发送长度小于期望长度，可能是数据包被截断
-                if (sendLen[0] < length) {
+                if (sendLenHolder[0] < length) {
                     logger.error("数据包可能被截断！这可能导致网络连接问题");
                 }
             } else {
-                logger.debug("WinDivertSend 成功 - 发送长度: {}", sendLen[0]);
+                logger.debug("WinDivertSend 成功 - 发送长度: {}", sendLenHolder[0]);
             }
         }
     }
@@ -1196,6 +1331,10 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
      * 关闭所有代理客户端
      */
     private void closeAllProxyClients() {
+        // 关闭所有 TCP 代理会话
+        tcpSessions.values().forEach(TcpProxySession::onClientRst);
+        tcpSessions.clear();
+
         // 关闭所有 TCP 代理客户端
         proxyClientCache.values().forEach(ProxyClient::shutdown);
         proxyClientCache.clear();
@@ -1211,6 +1350,8 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
     private void clearCaches() {
         ruleMatchCache.clear();
         portProcessMap.clear();
+        processInfoCache.clear();
+        directConnectionCache.clear();
         logger.info("已清理所有缓存");
     }
 
@@ -1247,47 +1388,64 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
     private int getProcessIdByPort(int localPort, InetSocketAddress remoteAddr) {
         // 定期更新端口映射表
         long now = System.currentTimeMillis();
-        if (now - lastPortMapUpdateTime > PORT_MAP_UPDATE_INTERVAL) {
+        if (now - lastPortMapUpdateTime > portMapUpdateInterval) {
             updatePortProcessMap();
             lastPortMapUpdateTime = now;
         }
 
-        // 构建缓存键：本地端口_远程地址_远程端口
-        String key = localPort + "_" +
-                remoteAddr.getAddress().getHostAddress() + "_" +
-                remoteAddr.getPort();
-
+        String key = buildPortKey(localPort, remoteAddr);
         Integer processId = portProcessMap.get(key);
         if (processId != null && processId > 0) {
             return processId;
         }
-        // 如果没找到，尝试只通过本地端口查找（模糊匹配）
-        if (processId == null || processId == 0) {
-            // 遍历映射表，查找匹配的本地端口
-            for (Map.Entry<String, Integer> entry : portProcessMap.entrySet()) {
-                String[] parts = entry.getKey().split("_");
-                if (parts.length >= 1) {
-                    try {
-                        int entryLocalPort = Integer.parseInt(parts[0]);
-                        if (entryLocalPort == localPort) {
-                            processId = entry.getValue();
-                            logger.debug("通过本地端口 {} 模糊匹配到进程ID: {}", localPort, processId);
-                            break;
-                        }
-                    } catch (NumberFormatException e) {
-                        // 忽略解析错误
+
+        // 未精确命中，尝试只按本地端口模糊匹配
+        processId = fuzzyMatchLocalPort(localPort);
+        if (processId != null && processId > 0) {
+            return processId;
+        }
+
+        // 仍未命中：用原生 GetExtendedTcpTable 立即刷新一次（替代 netstat，避免进程创建开销），
+        // 加节流避免短时间大量新连接反复刷新
+        if (now - lastPortMapUpdateTime > PORT_MAP_REFRESH_THROTTLE_MS) {
+            updatePortProcessMap();
+            lastPortMapUpdateTime = now;
+            Integer freshPid = portProcessMap.get(key);
+            if (freshPid != null && freshPid > 0) {
+                return freshPid;
+            }
+        }
+
+        return 0;
+    }
+
+    /**
+     * 构建端口映射缓存键：本地端口_远程地址_远程端口
+     */
+    private String buildPortKey(int localPort, InetSocketAddress remoteAddr) {
+        return localPort + "_" +
+                remoteAddr.getAddress().getHostAddress() + "_" +
+                remoteAddr.getPort();
+    }
+
+    /**
+     * 仅按本地端口在映射表中模糊查找进程ID。
+     */
+    private Integer fuzzyMatchLocalPort(int localPort) {
+        for (Map.Entry<String, Integer> entry : portProcessMap.entrySet()) {
+            String[] parts = entry.getKey().split("_");
+            if (parts.length >= 1) {
+                try {
+                    if (Integer.parseInt(parts[0]) == localPort) {
+                        logger.debug("通过本地端口 {} 模糊匹配到进程ID: {}", localPort, entry.getValue());
+                        return entry.getValue();
                     }
+                } catch (NumberFormatException e) {
+                    // 忽略解析错误
                 }
             }
         }
-        if (processId == null || processId == 0) {
-            // 缓存未命中时，使用 netstat 补充查询
-            processId = ProcessInfoUtil.getProcessIdByNetstat(localPort);
-            if (processId > 0) {
-                portProcessMap.put(key, processId);  // 更新缓存
-            }
-        }
-        return processId;
+        return null;
     }
 
     /**
@@ -1316,9 +1474,25 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
     }
 
     /**
-     * 获取进程名称
+     * 获取进程信息（名称和路径），带缓存。
+     * 只调用一次 GetModuleFileNameExW 同时得到名称和路径，避免重复打开进程句柄。
      */
-    private String getProcessName(int processId) {
+    private ProcessInfo getProcessInfo(int processId) {
+        if (processId <= 0) {
+            return new ProcessInfo("unknown", "");
+        }
+        ProcessInfo cached = processInfoCache.get(processId);
+        if (cached != null) {
+            return cached;
+        }
+        ProcessInfo info = resolveProcessInfo(processId);
+        if (processInfoCache.size() < PROCESS_INFO_CACHE_MAX_SIZE) {
+            processInfoCache.put(processId, info);
+        }
+        return info;
+    }
+
+    private ProcessInfo resolveProcessInfo(int processId) {
         try {
             // 打开进程句柄
             WinNT.HANDLE process = Kernel32.INSTANCE.OpenProcess(
@@ -1329,7 +1503,6 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
 
             if (process != null && !WinNT.INVALID_HANDLE_VALUE.equals(process)) {
                 try {
-                    // 使用 GetModuleFileNameExW 获取进程路径
                     char[] pathBuffer = new char[2048];
                     int pathLength = Psapi.INSTANCE.GetModuleFileNameExW(
                             process,
@@ -1342,57 +1515,33 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
                         String fullPath = new String(pathBuffer, 0, pathLength);
                         // 从完整路径中提取文件名
                         int lastSlash = Math.max(fullPath.lastIndexOf('\\'), fullPath.lastIndexOf('/'));
-                        if (lastSlash >= 0 && lastSlash < fullPath.length() - 1) {
-                            return fullPath.substring(lastSlash + 1);
-                        }
-                        return fullPath;
+                        String name = (lastSlash >= 0 && lastSlash < fullPath.length() - 1)
+                                ? fullPath.substring(lastSlash + 1)
+                                : fullPath;
+                        return new ProcessInfo(name, fullPath);
                     }
                 } finally {
                     Kernel32.INSTANCE.CloseHandle(process);
                 }
             }
         } catch (Exception e) {
-            logger.debug("获取进程名称失败: {}", processId, e);
+            logger.debug("获取进程信息失败: {}", processId, e);
         }
 
-        return "unknown";
+        return new ProcessInfo("unknown", "");
     }
 
     /**
-     * 获取进程路径
+     * 进程信息（名称和路径）
      */
-    private String getProcessPath(int processId) {
-        try {
-            // 打开进程句柄
-            WinNT.HANDLE process = Kernel32.INSTANCE.OpenProcess(
-                    WinNT.PROCESS_QUERY_LIMITED_INFORMATION | WinNT.PROCESS_VM_READ,
-                    false,
-                    processId
-            );
+    private static class ProcessInfo {
+        final String name;
+        final String path;
 
-            if (process != null && !WinNT.INVALID_HANDLE_VALUE.equals(process)) {
-                try {
-                    // 使用 GetModuleFileNameExW 获取进程完整路径
-                    char[] pathBuffer = new char[2048];
-                    int pathLength = Psapi.INSTANCE.GetModuleFileNameExW(
-                            process,
-                            null,  // NULL 表示主模块
-                            pathBuffer,
-                            pathBuffer.length
-                    );
-
-                    if (pathLength > 0) {
-                        return new String(pathBuffer, 0, pathLength);
-                    }
-                } finally {
-                    Kernel32.INSTANCE.CloseHandle(process);
-                }
-            }
-        } catch (Exception e) {
-            logger.debug("获取进程路径失败: {}", processId, e);
+        ProcessInfo(String name, String path) {
+            this.name = name;
+            this.path = path;
         }
-
-        return "";
     }
 
     /**
@@ -1406,5 +1555,8 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         String protocol;  // 协议类型: "TCP" 或 "UDP"
         int transportHeaderLength;  // 传输层头长度（TCP或UDP）
         int payloadStart;  // payload起始位置
+        int tcpFlags;      // TCP 标志位（仅 TCP）
+        long tcpSeq;       // TCP 序号（仅 TCP）
+        long tcpAck;       // TCP 确认号（仅 TCP）
     }
 }

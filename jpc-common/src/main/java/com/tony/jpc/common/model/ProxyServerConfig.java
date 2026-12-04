@@ -71,6 +71,16 @@ public class ProxyServerConfig {
     private Integer readTimeout = 30000;
 
     /**
+     * 连接池最大连接数（空闲 + 在途 + 使用中）
+     */
+    private Integer maxConnections = 100;
+
+    /**
+     * 连接池最小空闲连接数（预热目标）
+     */
+    private Integer minIdleConnections = 5;
+
+    /**
      * 备注
      */
     private String remark;

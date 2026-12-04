@@ -19,7 +19,7 @@ public class JpcConfig {
 
     /** Web 管理界面端口 */
     @Builder.Default
-    private Integer webPort = 8080;
+    private Integer webPort = 9090;
     
     /** 代理服务器列表 */
     @Builder.Default

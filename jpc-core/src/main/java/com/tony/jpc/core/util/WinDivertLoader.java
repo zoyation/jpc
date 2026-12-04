@@ -186,7 +186,12 @@ public class WinDivertLoader {
      */
     private static File extractResource(String resourceName, File destFile) throws IOException {
         logger.debug("提取资源: {} -> {}", resourceName, destFile.getAbsolutePath());
-        
+
+        if (destFile.exists()) {
+            logger.debug("目标文件已存在，跳过提取: {}", destFile.getAbsolutePath());
+            return destFile;
+        }
+
         try (InputStream in = WinDivertLoader.class.getResourceAsStream(resourceName)) {
             if (in == null) {
                 throw new IOException("资源不存在: " + resourceName);

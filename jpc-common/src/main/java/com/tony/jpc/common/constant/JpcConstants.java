@@ -53,11 +53,6 @@ public class JpcConstants {
     public static final String PROXY_HTTPS = "HTTPS";
 
     /**
-     * JRP P2P 代理（基于 WebSocket 打洞）
-     */
-    public static final String PROXY_JRP_P2P = "JRP_P2P";
-
-    /**
      * 直连（不使用代理）
      */
     public static final String PROXY_DIRECT = "DIRECT";

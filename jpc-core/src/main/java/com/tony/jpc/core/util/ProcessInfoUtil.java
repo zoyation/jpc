@@ -153,8 +153,9 @@ public class ProcessInfoUtil {
                 // 转换 IP 地址（网络字节序）
                 String remoteAddress = convertIpAddress(remoteAddr);
                 
-                // 只添加已建立的连接 (MIB_TCP_STATE_ESTAB = 5)
-                if (state == 5) {
+                // 添加出站连接：SYN_SENT(3) 及之后的状态（含已建立、关闭中、TIME_WAIT 等），
+                // 这样新连接在 SYN 阶段就能查到进程ID，无需再依赖 netstat 兜底
+                if (state >= 3) {
                     PortProcessInfo info = new PortProcessInfo(
                             localPort, remoteAddress, remotePort, owningPid);
                     result.add(info);

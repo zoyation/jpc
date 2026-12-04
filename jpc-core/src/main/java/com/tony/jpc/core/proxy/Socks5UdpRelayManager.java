@@ -13,7 +13,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.InetSocketAddress;
-import java.nio.ByteBuffer;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -24,12 +23,21 @@ import java.util.concurrent.TimeUnit;
  * 管理 SOCKS5 UDP ASSOCIATE 连接，处理 UDP 数据包的封装和解封装
  */
 public class Socks5UdpRelayManager {
+
+    /**
+     * UDP 响应回调：把目标返回的数据报交给拦截器注入回网络栈。
+     */
+    @FunctionalInterface
+    public interface UdpResponseCallback {
+        void onResponse(InetSocketAddress clientAddr, InetSocketAddress targetAddr, byte[] data);
+    }
     
     private static final Logger logger = LoggerFactory.getLogger(Socks5UdpRelayManager.class);
     
     private final ProxyServerConfig proxyServer;
     private final EventLoopGroup tcpEventLoopGroup;
     private final EventLoopGroup udpEventLoopGroup;
+    private final UdpResponseCallback responseCallback;
     
     // UDP 中继地址缓存 (key: proxyServer, value: relayAddress)
     private InetSocketAddress udpRelayAddress;
@@ -40,11 +48,13 @@ public class Socks5UdpRelayManager {
     // UDP 客户端通道
     private Channel udpClientChannel;
     
-    // 本地端口到远程地址的映射 (key: localPort, value: remoteAddress)
-    private final ConcurrentHashMap<Integer, InetSocketAddress> remoteAddressMap = new ConcurrentHashMap<>();
+    // 目标地址到客户端地址的映射 (key: "targetHost:targetPort", value: clientAddr)
+    // 用于把 SOCKS5 UDP 响应（只回显目标地址）关联回原始客户端
+    private final ConcurrentHashMap<String, InetSocketAddress> clientByTarget = new ConcurrentHashMap<>();
     
-    public Socks5UdpRelayManager(ProxyServerConfig proxyServer) {
+    public Socks5UdpRelayManager(ProxyServerConfig proxyServer, UdpResponseCallback responseCallback) {
         this.proxyServer = proxyServer;
+        this.responseCallback = responseCallback;
         this.tcpEventLoopGroup = new NioEventLoopGroup(1);
         this.udpEventLoopGroup = new NioEventLoopGroup(1);
     }
@@ -161,21 +171,21 @@ public class Socks5UdpRelayManager {
     
     /**
      * 发送 UDP 数据包
-     * 
-     * @param data UDP 数据
+     *
+     * @param clientAddr 原始客户端地址（用于响应回注）
      * @param targetHost 目标主机
      * @param targetPort 目标端口
-     * @param localPort 本地端口（用于映射）
+     * @param data       UDP 数据
      */
-    public void sendUdpPacket(byte[] data, String targetHost, int targetPort, int localPort) {
+    public void sendUdpPacket(InetSocketAddress clientAddr, String targetHost, int targetPort, byte[] data) {
         if (udpRelayAddress == null || udpClientChannel == null) {
             logger.error("UDP 中继未初始化");
             return;
         }
         
         try {
-            // 保存远程地址映射
-            remoteAddressMap.put(localPort, new InetSocketAddress(targetHost, targetPort));
+            // 保存目标地址到客户端地址的映射，用于响应回注
+            clientByTarget.put(targetHost + ":" + targetPort, clientAddr);
             
             // 构造 SOCKS5 UDP 数据包格式
             // +----+------+------+----------+----------+----------+
@@ -206,8 +216,8 @@ public class Socks5UdpRelayManager {
                 if (!future.isSuccess()) {
                     logger.error("发送 UDP 数据包失败", future.cause());
                 } else {
-                    logger.debug("UDP 数据包已发送: {}:{} -> {}:{}", 
-                            "local", localPort, targetHost, targetPort);
+                    logger.debug("UDP 数据包已发送: {} -> {}:{}", 
+                            clientAddr, targetHost, targetPort);
                 }
             });
             
@@ -283,9 +293,17 @@ public class Socks5UdpRelayManager {
             logger.debug("收到 UDP 响应: {}:{} -> 本地, 数据长度: {}", 
                     targetHost, targetPort, dataLength);
             
-            // TODO: 将数据返回给原始应用程序
-            // 这需要通过 WinDivert 重新注入网络栈
-            // 目前暂时只记录日志
+            // 关联回原始客户端并注入回网络栈
+            InetSocketAddress clientAddr = clientByTarget.get(targetHost + ":" + targetPort);
+            if (clientAddr == null) {
+                logger.warn("无法找到 UDP 响应对应的客户端: {}:{}", targetHost, targetPort);
+                return;
+            }
+            
+            if (responseCallback != null) {
+                InetSocketAddress targetAddr = new InetSocketAddress(targetHost, targetPort);
+                responseCallback.onResponse(clientAddr, targetAddr, data);
+            }
             
         } catch (Exception e) {
             logger.error("处理 UDP 响应失败", e);
@@ -314,7 +332,7 @@ public class Socks5UdpRelayManager {
             udpEventLoopGroup.shutdownGracefully(0, 5, TimeUnit.SECONDS);
         }
         
-        remoteAddressMap.clear();
+        clientByTarget.clear();
         udpRelayAddress = null;
         
         logger.info("SOCKS5 UDP 中继已关闭");

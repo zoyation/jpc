@@ -233,6 +233,8 @@ public class WebServer {
 
                 JsonObject requestBody = new JsonObject(body);
                 ProxyServerConfig proxyConfig = JsonUtil.fromJson(body, ProxyServerConfig.class);
+                // 一次性测试无需预热连接池，避免无谓的预连接
+                proxyConfig.setMinIdleConnections(0);
                 String testAddress = requestBody.getString("testAddress", "https://www.baidu.com");
 
                 // 异步测试代理连接
