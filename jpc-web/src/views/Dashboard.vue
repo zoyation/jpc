@@ -101,7 +101,7 @@ const refreshData = () => {
 // 清除应用统计
 const clearAppStats = async (appName) => {
   try {
-    await clearTrafficStats()
+    await clearTrafficStats(appName)
     ElMessage.success('已清除统计')
     loadTrafficData()
   } catch (error) {

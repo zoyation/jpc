@@ -93,10 +93,10 @@ export function getTrafficStats() {
   })
 }
 
-// 清除流量统计
-export function clearTrafficStats() {
+// 清除指定应用的流量统计；不传 appName 时清除全部
+export function clearTrafficStats(appName) {
   return request({
-    url: '/traffic/clear',
+    url: appName ? `/traffic/clear/${encodeURIComponent(appName)}` : '/traffic/clear',
     method: 'post'
   })
 }

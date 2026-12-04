@@ -13,8 +13,9 @@ import java.nio.ByteBuffer;
  * 网络数据包注入器。
  * <p>
  * 把目标服务器的响应数据构造成完整的 IP 包，通过 WinDivert 注入回网络栈。
- * 统一处理 TCP/UDP 两种协议，保证方向为入站（Outbound=0），
- * 并置位校验和标志让驱动在注入前重新计算 IP/TCP/UDP 校验和。
+ * 统一处理 TCP/UDP 两种协议，保证方向为入站（Outbound=0）。
+ * 构造的数据包校验和字段为 0，且不置位"校验和有效"标志（WinDivert 约定：置位表示校验和有效，
+ * 不置位表示由驱动处理），否则协议栈会因校验和无效丢弃注入包。
  */
 public class PacketInjector {
 
@@ -48,9 +49,7 @@ public class PacketInjector {
     public boolean injectTcp(InetSocketAddress src, InetSocketAddress dst,
                              long seq, long ack, int tcpFlags, byte[] payload) {
         byte[] packet = buildIpPacket(src, dst, 6, buildTcpHeader(src, dst, seq, ack, tcpFlags), payload);
-        int flags = WinDivertLibrary.WINDIVERT_ADDRESS.FLAG_IP_CHECKSUM
-                | WinDivertLibrary.WINDIVERT_ADDRESS.FLAG_TCP_CHECKSUM;
-        return send(packet, flags);
+        return send(packet);
     }
 
     /**
@@ -62,20 +61,18 @@ public class PacketInjector {
      */
     public boolean injectUdp(InetSocketAddress src, InetSocketAddress dst, byte[] payload) {
         byte[] packet = buildIpPacket(src, dst, 17, buildUdpHeader(src, dst, payload.length), payload);
-        int flags = WinDivertLibrary.WINDIVERT_ADDRESS.FLAG_IP_CHECKSUM
-                | WinDivertLibrary.WINDIVERT_ADDRESS.FLAG_UDP_CHECKSUM;
-        return send(packet, flags);
+        return send(packet);
     }
 
-    private boolean send(byte[] packet, int addressFlags) {
+    private boolean send(byte[] packet) {
         if (winDivertHandle == null) {
             logger.error("WinDivert 句柄为空，无法注入数据包");
             return false;
         }
 
+        // Outbound=0 表示入站。地址全零：校验和标志保持不置位，
+        // 表示包内校验和缺失/无效，由驱动在注入时处理（置位反而会被当作"校验和有效"原样注入）
         WinDivertLibrary.WINDIVERT_ADDRESS address = new WinDivertLibrary.WINDIVERT_ADDRESS();
-        // Outbound=0 表示入站，加上校验和重算标志
-        address.Flags = addressFlags;
 
         ByteBuffer buffer = ByteBuffer.allocateDirect(packet.length);
         buffer.put(packet);

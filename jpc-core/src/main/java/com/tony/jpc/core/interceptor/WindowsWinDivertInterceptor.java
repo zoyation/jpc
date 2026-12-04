@@ -639,6 +639,11 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             // 已建立代理会话的 TCP 连接：跳过进程识别和规则匹配，直接用会话路由
             if ("TCP".equals(packetInfo.protocol)) {
                 TcpProxySession existingSession = tcpSessions.get(connKey);
+                if (existingSession != null && existingSession.isClosed()) {
+                    // 代理建连失败时会话已关闭并已向客户端回 RST，清除后让后续包按新连接重新判定
+                    tcpSessions.remove(connKey, existingSession);
+                    existingSession = null;
+                }
                 if (existingSession != null) {
                     handleTcpProxy(packetInfo, existingSession.getProxyClient(),
                             existingSession.getTargetHost(), existingSession.getTargetPort(),
@@ -1000,6 +1005,11 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
                         () -> tcpSessions.remove(sessionKey),
                         clientIsNextSeq);
                 tcpSessions.put(sessionKey, session);
+                if (session.isClosed()) {
+                    // 代理建连在 put 之前就已失败：会话已关闭并回过 RST，不能再留在表中
+                    tcpSessions.remove(sessionKey, session);
+                    return;
+                }
             }
             // 回 SYN-ACK（SYN 重传时也重复回，保证握手可靠）
             session.replySynAck();

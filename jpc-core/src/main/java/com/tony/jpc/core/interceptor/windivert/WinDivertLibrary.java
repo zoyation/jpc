@@ -84,24 +84,32 @@ public interface WinDivertLibrary extends StdCallLibrary {
     /**
      * WinDivert 地址结构
      * 注意：这个结构体必须与 WinDivert.h 中的 WINDIVERT_ADDRESS 完全匹配
-     * 总大小应该是 80 字节
+     * 总大小应该是 80 字节，布局如下：
+     * <pre>
+     *   偏移 0   : INT64  Timestamp
+     *   偏移 8   : UINT32 位域（Layer:8 | Event:8 | Sniffed | Outbound | Loopback | Impostor | IPv6 | IPChecksum | TCPChecksum | UDPChecksum | Reserved1:8）
+     *   偏移 12  : UINT32 Reserved2
+     *   偏移 16  : 64 字节联合体（Network.IfIdx/SubIfIdx、Flow、Socket、Reflect）
+     * </pre>
+     * 位域必须在偏移 8 处，放在联合体之后会导致读到的 Outbound/Layer 恒为 0，
+     * 注入时写入的标志位也落不到驱动真正读取的位置。
      */
     class WINDIVERT_ADDRESS extends Structure {
         public long Timestamp;               // 8 bytes - Packet's timestamp.
 
-        // 联合体部分 - 在 JNA 中我们使用字节数组来表示联合体的空间 (64 bytes)
-        // 紧跟 Timestamp，位于偏移量 8 处，包含 Network.IfIdx/SubIfIdx 等数据
-        public byte[] Data = new byte[64];   // 用于存储 Network/Flow/Socket/Reflect 数据
-
-        // 位域字段打包到一个 int 中 (4 bytes)，位于偏移量 72 处
-        // Layer:8, Event:8, Sniffed:1, Outbound:1, Loopback:1, Impostor:1, 
+        // 位域字段打包到一个 int 中 (4 bytes)，位于偏移量 8 处
+        // Layer:8, Event:8, Sniffed:1, Outbound:1, Loopback:1, Impostor:1,
         // IPv6:1, IPChecksum:1, TCPChecksum:1, UDPChecksum:1, Reserved1:8
         public int Flags;                    // 4 bytes - 包含所有位域
 
         public int Reserved2;                // 4 bytes - Reserved
 
-        // 校验和标志位（位掩码）。置位后 WinDivertSend 会在注入前重新计算对应校验和，
-        // 用于手动构造的、校验和字段为 0 的数据包。
+        // 联合体部分 (64 bytes)，位于偏移量 16 处，包含 Network.IfIdx/SubIfIdx 等数据
+        public byte[] Data = new byte[64];   // 用于存储 Network/Flow/Socket/Reflect 数据
+
+        // 校验和标志位（位掩码）。按 WinDivert 约定，置位表示"该校验和有效"，而不是"请驱动重算"。
+        // 手动构造的包校验和字段为 0 时不能置位，否则驱动会按"有效"原样注入而被协议栈丢弃；
+        // 不置位则表示校验和缺失/无效，由驱动在注入时自行处理。
         public static final int FLAG_IP_CHECKSUM = 1 << 21;
         public static final int FLAG_TCP_CHECKSUM = 1 << 22;
         public static final int FLAG_UDP_CHECKSUM = 1 << 23;
@@ -133,7 +141,7 @@ public interface WinDivertLibrary extends StdCallLibrary {
 
         @Override
         protected List<String> getFieldOrder() {
-            return Arrays.asList("Timestamp", "Data", "Flags", "Reserved2");
+            return Arrays.asList("Timestamp", "Flags", "Reserved2", "Data");
         }
     }
 

@@ -27,42 +27,70 @@ public class TrafficRecorder {
     /** 总请求数 */
     private static final AtomicLong totalRequests = new AtomicLong(0);
     
+    /** 无法识别应用名时的兜底值 */
+    private static final String UNKNOWN_APP = "unknown";
+
     /**
-     * 记录流量
+     * 规范化应用名，保证可作为 Map 的键
+     */
+    private static String normalizeAppName(String appName) {
+        return (appName == null || appName.isEmpty()) ? UNKNOWN_APP : appName;
+    }
+
+    /**
+     * 创建初始值全为 0 的统计对象。
+     * TrafficStats 使用 Lombok @Builder，未显式设置的字段不会保留初始值而是 null，
+     * 后续自增会抛 NPE，因此这里必须把所有数值字段补齐。
+     */
+    private static TrafficStats newStats(String appName) {
+        return TrafficStats.builder()
+            .appName(appName)
+            .totalRequests(0L)
+            .uploadBytes(0L)
+            .downloadBytes(0L)
+            .activeConnections(0)
+            .startTime(System.currentTimeMillis())
+            .build();
+    }
+
+    /**
+     * 记录一次请求。
+     * 按被代理的连接计数：一条连接被拦截并交给代理时调用一次，与后续传输了多少数据分段无关。
+     * @param appName 应用名称
+     */
+    public static void recordRequest(String appName) {
+        appName = normalizeAppName(appName);
+
+        TrafficStats stats = trafficStatsMap.computeIfAbsent(appName, TrafficRecorder::newStats);
+        synchronized (stats) {
+            stats.incrementRequests();
+        }
+        totalRequests.incrementAndGet();
+    }
+
+    /**
+     * 记录流量（只累计字节数，不增加请求数）
      * @param appName 应用名称
      * @param uploadBytes 上传字节数
      * @param downloadBytes 下载字节数
      */
     public static void recordTraffic(String appName, long uploadBytes, long downloadBytes) {
-        if (appName == null || appName.isEmpty()) {
-            appName = "unknown";
-        }
-        
+        appName = normalizeAppName(appName);
+
         // 获取或创建应用的流量统计
-        TrafficStats stats = trafficStatsMap.computeIfAbsent(appName, k -> {
-            TrafficStats s = TrafficStats.builder()
-                .appName(k)
-                .totalRequests(0L)
-                .uploadBytes(0L)
-                .downloadBytes(0L)
-                .activeConnections(0)
-                .startTime(System.currentTimeMillis())
-                .build();
-            return s;
-        });
-        
+        TrafficStats stats = trafficStatsMap.computeIfAbsent(appName, TrafficRecorder::newStats);
+
         // 更新统计数据
         synchronized (stats) {
-            stats.incrementRequests();
             stats.addUpload(uploadBytes);
             stats.addDownload(downloadBytes);
+            stats.setLastRequestTime(System.currentTimeMillis());
         }
         
-        // 更新总计
+        // 更新总计（请求数只在 recordRequest 中累计）
         totalUploadBytes.addAndGet(uploadBytes);
         totalDownloadBytes.addAndGet(downloadBytes);
-        totalRequests.incrementAndGet();
-        
+
         logger.debug("流量记录 - 应用：{}, 上传：{} bytes, 下载：{} bytes", 
             appName, uploadBytes, downloadBytes);
     }
@@ -71,12 +99,9 @@ public class TrafficRecorder {
      * 增加活跃连接数
      */
     public static void incrementConnections(String appName) {
-        TrafficStats stats = trafficStatsMap.computeIfAbsent(appName, k -> {
-            return TrafficStats.builder()
-                .appName(k)
-                .startTime(System.currentTimeMillis())
-                .build();
-        });
+        appName = normalizeAppName(appName);
+
+        TrafficStats stats = trafficStatsMap.computeIfAbsent(appName, TrafficRecorder::newStats);
         synchronized (stats) {
             Integer count = stats.getActiveConnections();
             stats.setActiveConnections(count != null ? count + 1 : 1);
@@ -113,10 +138,21 @@ public class TrafficRecorder {
     }
     
     /**
-     * 清除指定应用的流量统计
+     * 清除指定应用的流量统计。
+     * 原地重置而不是移除对象：该应用可能还有存活的代理会话，移除后它们关闭时会把
+     * 新建统计对象里的活跃连接数扣错。
      */
     public static void clearTrafficStats(String appName) {
-        trafficStatsMap.remove(appName);
+        TrafficStats stats = trafficStatsMap.get(appName);
+        if (stats != null) {
+            synchronized (stats) {
+                stats.setTotalRequests(0L);
+                stats.setUploadBytes(0L);
+                stats.setDownloadBytes(0L);
+                stats.setLastRequestTime(null);
+                stats.setStartTime(System.currentTimeMillis());
+            }
+        }
     }
     
     /**

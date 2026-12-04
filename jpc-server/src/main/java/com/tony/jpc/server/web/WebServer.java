@@ -354,7 +354,17 @@ public class WebServer {
                     .end(response.encodePrettily());
         });
 
-        // 清除流量统计
+        // 清除指定应用的流量统计
+        router.post("/api/traffic/clear/:appName").handler(ctx -> {
+            trafficMonitorService.clearAppTrafficStats(ctx.pathParam("appName"));
+            JsonObject response = new JsonObject();
+            response.put("success", true);
+            ctx.response()
+                    .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                    .end(response.encodePrettily());
+        });
+
+        // 清除所有流量统计
         router.post("/api/traffic/clear").handler(ctx -> {
             trafficMonitorService.clearAllTrafficStats();
             JsonObject response = new JsonObject();

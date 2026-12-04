@@ -74,6 +74,11 @@ public class TcpProxySession {
         this.clientNextSeq = clientIsNextSeq & 0xFFFFFFFFL;
         this.serverNextSeq = ThreadLocalRandom.current().nextInt() & 0xFFFFFFFFL;
 
+        // 连接一旦被拦截并交给代理就计为一次请求，不必等到有 payload 经过；
+        // 活跃连接数在 close() 中递减（close 保证只执行一次）
+        TrafficRecorder.recordRequest(appName);
+        TrafficRecorder.incrementConnections(appName);
+
         // 异步建立代理连接
         proxyClient.connect(targetHost, targetPort)
                 .thenAccept(this::onChannelReady)
@@ -247,14 +252,17 @@ public class TcpProxySession {
     }
 
     private void close() {
-        if (closed) {
-            return;
+        synchronized (lock) {
+            if (closed) {
+                return;
+            }
+            closed = true;
         }
-        closed = true;
         Channel ch = channel;
         if (ch != null) {
             ch.close();
         }
+        TrafficRecorder.decrementConnections(appName);
         if (closeCallback != null) {
             closeCallback.run();
         }
