@@ -10,7 +10,12 @@ import org.slf4j.LoggerFactory;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+
+import io.netty.util.concurrent.DefaultThreadFactory;
 
 /**
  * 单个被拦截 TCP 连接的代理会话。
@@ -47,10 +52,20 @@ public class TcpProxySession {
     private final String appName;
     private final Runnable closeCallback;         // 会话结束回调（用于从会话表中移除）
 
+    /** 注入回客户端时使用的网卡索引（取自该连接 SYN 包的出站网卡；WinDivert 要求入站注入必须有效） */
+    private final int inboundIfIdx;
+    private final int inboundSubIfIdx;
+
     private final Object lock = new Object();
     private volatile Channel channel;
     private volatile boolean channelReady = false;
     private volatile boolean closed = false;
+
+    /**
+     * 客户端是否回过包（ACK 或数据）。三次握手的最后一个 ACK 由系统协议栈自动发出并被拦截到这里，
+     * 因此它为 true 即表示客户端接受了合成的 SYN-ACK；一直为 false 说明握手从未完成。
+     */
+    private volatile boolean clientAcked = false;
 
     // 序号跟踪（无符号 32 位，存 long）
     private long clientNextSeq;
@@ -59,10 +74,20 @@ public class TcpProxySession {
     // 代理连接未就绪时缓存客户端数据，保证顺序
     private final ByteArrayOutputStream pending = new ByteArrayOutputStream();
 
+    /**
+     * 客户端握手超时。客户端 SYN 重传耗尽后是静默放弃（不发 FIN/RST），
+     * 没有这层兜底时会话和对应的代理连接会永久泄漏，并占满代理连接池。
+     */
+    private static final long CLIENT_HANDSHAKE_TIMEOUT_MILLIS = 30_000L;
+
+    private static final ScheduledExecutorService HANDSHAKE_WATCHDOG =
+            Executors.newSingleThreadScheduledExecutor(new DefaultThreadFactory("jpc-tcp-handshake-watchdog", true));
+
     public TcpProxySession(ProxyClient proxyClient, PacketInjector injector,
                            InetSocketAddress clientAddr, InetSocketAddress targetAddr,
                            String targetHost, int targetPort, String appName,
-                           Runnable closeCallback, long clientIsNextSeq) {
+                           Runnable closeCallback, long clientIsNextSeq,
+                           int inboundIfIdx, int inboundSubIfIdx) {
         this.proxyClient = proxyClient;
         this.injector = injector;
         this.clientAddr = clientAddr;
@@ -71,6 +96,8 @@ public class TcpProxySession {
         this.targetPort = targetPort;
         this.appName = appName;
         this.closeCallback = closeCallback;
+        this.inboundIfIdx = inboundIfIdx;
+        this.inboundSubIfIdx = inboundSubIfIdx;
         this.clientNextSeq = clientIsNextSeq & 0xFFFFFFFFL;
         this.serverNextSeq = ThreadLocalRandom.current().nextInt() & 0xFFFFFFFFL;
 
@@ -78,6 +105,9 @@ public class TcpProxySession {
         // 活跃连接数在 close() 中递减（close 保证只执行一次）
         TrafficRecorder.recordRequest(appName);
         TrafficRecorder.incrementConnections(appName);
+
+        HANDSHAKE_WATCHDOG.schedule(this::onClientHandshakeTimeout,
+                CLIENT_HANDSHAKE_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
 
         // 异步建立代理连接
         proxyClient.connect(targetHost, targetPort)
@@ -111,8 +141,28 @@ public class TcpProxySession {
     private void onConnectFailed(Throwable ex) {
         logger.error("TCP 代理连接失败: {} -> {}:{}", clientAddr, targetHost, targetPort, ex);
         // 向客户端注入 RST，告知连接不可用
-        injector.injectTcp(targetAddr, clientAddr, serverNextSeq, clientNextSeq,
-                PacketInjector.TCP_RST | PacketInjector.TCP_ACK, new byte[0]);
+        injectToClient(serverNextSeq, clientNextSeq, PacketInjector.TCP_RST | PacketInjector.TCP_ACK, new byte[0]);
+        close();
+    }
+
+    /**
+     * 以"原目标服务器"的身份向客户端注入一个 TCP 段。
+     */
+    private void injectToClient(long seq, long ack, int tcpFlags, byte[] payload) {
+        injector.injectTcp(targetAddr, clientAddr, seq, ack, tcpFlags, payload, inboundIfIdx, inboundSubIfIdx);
+    }
+
+    /**
+     * 握手看门狗：客户端始终没有回包，说明合成的 SYN-ACK 没被接受，客户端连接实际上不可用。
+     * 尽力回一个 RST，并关闭会话释放代理连接。
+     */
+    private void onClientHandshakeTimeout() {
+        if (clientAcked || closed) {
+            return;
+        }
+        logger.warn("客户端在 {} ms 内未完成握手，关闭代理会话: {} -> {}:{}",
+                CLIENT_HANDSHAKE_TIMEOUT_MILLIS, clientAddr, targetHost, targetPort);
+        injectToClient(serverNextSeq, clientNextSeq, PacketInjector.TCP_RST | PacketInjector.TCP_ACK, new byte[0]);
         close();
     }
 
@@ -124,8 +174,7 @@ public class TcpProxySession {
     public void replySynAck() {
         // SYN-ACK：seq = server_isn（serverNextSeq - 1），ack = client_isn + 1（clientNextSeq）
         long seq = (serverNextSeq - 1) & 0xFFFFFFFFL;
-        injector.injectTcp(targetAddr, clientAddr, seq, clientNextSeq,
-                PacketInjector.TCP_SYN | PacketInjector.TCP_ACK, new byte[0]);
+        injectToClient(seq, clientNextSeq, PacketInjector.TCP_SYN | PacketInjector.TCP_ACK, new byte[0]);
     }
 
     /**
@@ -135,6 +184,7 @@ public class TcpProxySession {
         if (closed || payload == null || payload.length == 0) {
             return;
         }
+        clientAcked = true;
         seq &= 0xFFFFFFFFL;
         synchronized (lock) {
             // 无符号比较：seq < clientNextSeq 视为重传，忽略
@@ -150,7 +200,8 @@ public class TcpProxySession {
      * 收到客户端纯 ACK（无数据）。MITM 模式下直接丢弃。
      */
     public void onClientAck() {
-        // 客户端对合成 SYN-ACK / 注入数据的确认，无需处理
+        // 客户端对合成 SYN-ACK / 注入数据的确认，无需处理；记下"客户端已回包"即可
+        clientAcked = true;
     }
 
     /**
@@ -169,8 +220,7 @@ public class TcpProxySession {
             seq = serverNextSeq;
             ack = (clientNextSeq + 1) & 0xFFFFFFFFL;
         }
-        injector.injectTcp(targetAddr, clientAddr, seq, ack,
-                PacketInjector.TCP_FIN | PacketInjector.TCP_ACK, new byte[0]);
+        injectToClient(seq, ack, PacketInjector.TCP_FIN | PacketInjector.TCP_ACK, new byte[0]);
         close();
     }
 
@@ -206,8 +256,7 @@ public class TcpProxySession {
                 ack = clientNextSeq;
                 serverNextSeq = (serverNextSeq + chunkLen) & 0xFFFFFFFFL;
             }
-            injector.injectTcp(targetAddr, clientAddr, seq, ack,
-                    PacketInjector.TCP_PSH | PacketInjector.TCP_ACK, chunk);
+            injectToClient(seq, ack, PacketInjector.TCP_PSH | PacketInjector.TCP_ACK, chunk);
             offset += chunkLen;
         }
     }

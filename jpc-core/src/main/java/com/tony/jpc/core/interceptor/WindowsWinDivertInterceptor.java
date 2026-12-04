@@ -999,11 +999,17 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         if (isSyn) {
             if (session == null) {
                 long clientIsNextSeq = (packetInfo.tcpSeq + 1) & 0xFFFFFFFFL;
+                // 回给客户端的包要以入站方式注入，WinDivert 要求地址里的 IfIdx 是有效网卡索引：
+                // 取该连接 SYN 出站时的网卡，取不到再按路由表解析
+                int inboundIfIdx = address.getIfIdx();
+                if (inboundIfIdx <= 0 && packetInjector != null) {
+                    inboundIfIdx = packetInjector.resolveInboundIfIdx(packetInfo.dstIp);
+                }
                 session = new TcpProxySession(proxyClient, packetInjector,
                         packetInfo.srcIp, packetInfo.dstIp,
                         targetHost, targetPort, appName,
                         () -> tcpSessions.remove(sessionKey),
-                        clientIsNextSeq);
+                        clientIsNextSeq, inboundIfIdx, address.getSubIfIdx());
                 tcpSessions.put(sessionKey, session);
                 if (session.isClosed()) {
                     // 代理建连在 put 之前就已失败：会话已关闭并回过 RST，不能再留在表中

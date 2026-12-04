@@ -108,11 +108,39 @@ public interface WinDivertLibrary extends StdCallLibrary {
         public byte[] Data = new byte[64];   // 用于存储 Network/Flow/Socket/Reflect 数据
 
         // 校验和标志位（位掩码）。按 WinDivert 约定，置位表示"该校验和有效"，而不是"请驱动重算"。
-        // 手动构造的包校验和字段为 0 时不能置位，否则驱动会按"有效"原样注入而被协议栈丢弃；
-        // 不置位则表示校验和缺失/无效，由驱动在注入时自行处理。
+        // 手动构造的包只有在自行算好校验和之后才能置位；校验和为 0 时置位会被驱动按"有效"原样注入而被协议栈丢弃。
         public static final int FLAG_IP_CHECKSUM = 1 << 21;
         public static final int FLAG_TCP_CHECKSUM = 1 << 22;
         public static final int FLAG_UDP_CHECKSUM = 1 << 23;
+
+        /**
+         * 网络接口索引（Network.IfIdx，联合体首 4 字节，小端）。
+         * 注入入站包时驱动要求这里是有效接口索引（从 1 开始），0 是无效值。
+         */
+        public int getIfIdx() {
+            return (Data[0] & 0xFF) | ((Data[1] & 0xFF) << 8) | ((Data[2] & 0xFF) << 16) | ((Data[3] & 0xFF) << 24);
+        }
+
+        public void setIfIdx(int ifIdx) {
+            Data[0] = (byte) ifIdx;
+            Data[1] = (byte) (ifIdx >>> 8);
+            Data[2] = (byte) (ifIdx >>> 16);
+            Data[3] = (byte) (ifIdx >>> 24);
+        }
+
+        /**
+         * 子接口索引（Network.SubIfIdx，联合体第 4~7 字节，小端）。
+         */
+        public int getSubIfIdx() {
+            return (Data[4] & 0xFF) | ((Data[5] & 0xFF) << 8) | ((Data[6] & 0xFF) << 16) | ((Data[7] & 0xFF) << 24);
+        }
+
+        public void setSubIfIdx(int subIfIdx) {
+            Data[4] = (byte) subIfIdx;
+            Data[5] = (byte) (subIfIdx >>> 8);
+            Data[6] = (byte) (subIfIdx >>> 16);
+            Data[7] = (byte) (subIfIdx >>> 24);
+        }
 
         // 便捷方法：获取 Layer
         public int getLayer() {
