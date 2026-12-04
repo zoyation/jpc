@@ -1,0 +1,40 @@
+{
+  "webPort" : 8080,
+  "proxyServers" : [ {
+    "host" : "180.76.239.81",
+    "port" : 1080,
+    "protocol" : "SOCKS5",
+    "username" : "client",
+    "password" : "10086",
+    "authEnabled" : true,
+    "userId" : "",
+    "socks4a" : false,
+    "enabled" : true,
+    "connectTimeout" : 10000,
+    "readTimeout" : 30000,
+    "maxConnections" : 100,
+    "minIdleConnections" : 5,
+    "remark" : "",
+    "testAddress" : ""
+  } ],
+  "rules" : [ {
+    "id" : "rule_1795954839947_95316759",
+    "appName" : "222",
+    "appPath" : "222",
+    "action" : "PROXY",
+    "proxyServerIndex" : 0,
+    "proxyServerId" : null,
+    "protocol" : "SOCKS5",
+    "enabled" : true,
+    "description" : "",
+    "targetHosts" : "192.168.1.34",
+    "targetPorts" : "",
+    "priority" : 100,
+    "createTime" : 1795954839956,
+    "updateTime" : 1796390151665
+  } ],
+  "logLevel" : "INFO",
+  "verboseLogging" : false,
+  "statsRetentionDays" : 30,
+  "autoStart" : false
+}
