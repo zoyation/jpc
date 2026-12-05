@@ -37,12 +37,37 @@ public class WebServer {
 
     private HttpServer httpServer;
 
+    /**
+     * 代理规则变更监听器（规则增删改成功后触发，用于通知拦截器热更新）
+     */
+    private Runnable rulesChangeListener;
+
     public WebServer(Vertx vertx, JpcConfig config,
                      ConfigService configService, TrafficMonitorService trafficMonitorService) {
         this.vertx = vertx;
         this.config = config;
         this.configService = configService;
         this.trafficMonitorService = trafficMonitorService;
+    }
+
+    /**
+     * 注册代理规则变更监听器
+     */
+    public void setRulesChangeListener(Runnable listener) {
+        this.rulesChangeListener = listener;
+    }
+
+    /**
+     * 规则变更后通知拦截器
+     */
+    private void onRulesChanged() {
+        if (rulesChangeListener != null) {
+            try {
+                rulesChangeListener.run();
+            } catch (Exception e) {
+                logger.error("通知拦截器规则变更失败", e);
+            }
+        }
     }
 
     /**
@@ -286,6 +311,7 @@ public class WebServer {
 
                 ProxyRule rule = JsonUtil.fromJson(body, ProxyRule.class);
                 ProxyRule added = configService.addRule(rule);
+                onRulesChanged();
                 JsonObject response = new JsonObject();
                 response.put("success", true);
                 response.put("data", new JsonObject(JsonUtil.toJson(added)));
@@ -314,6 +340,9 @@ public class WebServer {
 
                 ProxyRule rule = JsonUtil.fromJson(body, ProxyRule.class);
                 boolean updated = configService.updateRule(id, rule);
+                if (updated) {
+                    onRulesChanged();
+                }
                 JsonObject response = new JsonObject();
                 response.put("success", updated);
                 ctx.response()
@@ -331,6 +360,9 @@ public class WebServer {
         router.delete("/api/rules/:id").handler(ctx -> {
             String id = ctx.pathParam("id");
             boolean deleted = configService.deleteRule(id);
+            if (deleted) {
+                onRulesChanged();
+            }
             JsonObject response = new JsonObject();
             response.put("success", deleted);
             ctx.response()

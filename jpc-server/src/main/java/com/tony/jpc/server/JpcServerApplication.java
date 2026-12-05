@@ -2,6 +2,7 @@ package com.tony.jpc.server;
 
 import com.tony.jpc.common.constant.JpcConstants;
 import com.tony.jpc.common.model.JpcConfig;
+import com.tony.jpc.common.model.ProxyRule;
 import com.tony.jpc.common.util.JsonUtil;
 import com.tony.jpc.common.util.OsUtil;
 import com.tony.jpc.core.interceptor.NetworkInterceptorManager;
@@ -123,27 +124,46 @@ public class JpcServerApplication {
      * 启动网络拦截器
      */
     private void startNetworkInterceptor() {
-        if (config.getRules() != null && !config.getRules().isEmpty()) {
-            this.interceptorManager = new NetworkInterceptorManager();
-
-            // 在独立线程中启动拦截器
-            Thread interceptorThread = new Thread(() -> {
-                try {
-                    // 传入规则和代理服务器配置
-                    interceptorManager.start(config.getRules(), config.getProxyServers());
-                } catch (Exception e) {
-                    logger.error("启动网络拦截器失败", e);
-                }
-            });
-            interceptorThread.setDaemon(true);
-            interceptorThread.start();
-
-            logger.info("网络拦截器服务已启动，监听系统网络请求");
-            logger.info("已配置 {} 个代理服务器",
-                    config.getProxyServers() != null ? config.getProxyServers().size() : 0);
-        } else {
-            logger.info("未配置代理规则，跳过网络拦截器启动");
+        if (config.getRules() == null || config.getRules().isEmpty()) {
+            logger.info("未配置代理规则，跳过网络拦截器启动（添加规则后会自动启动）");
+            return;
         }
+        ensureInterceptorRunning();
+    }
+
+    /**
+     * 确保拦截器处于运行状态且规则为最新。
+     * 规则变更（Web 端增删改）时回调：未启动则启动，已运行则热更新规则。
+     */
+    private synchronized void ensureInterceptorRunning() {
+        java.util.List<ProxyRule> rules = config.getRules();
+        if (rules == null || rules.isEmpty()) {
+            return;
+        }
+
+        if (interceptorManager != null) {
+            // 已在运行：热更新规则
+            interceptorManager.updateRules(rules);
+            return;
+        }
+
+        this.interceptorManager = new NetworkInterceptorManager();
+
+        // 在独立线程中启动拦截器
+        Thread interceptorThread = new Thread(() -> {
+            try {
+                // 传入规则和代理服务器配置
+                interceptorManager.start(rules, config.getProxyServers());
+            } catch (Exception e) {
+                logger.error("启动网络拦截器失败", e);
+            }
+        });
+        interceptorThread.setDaemon(true);
+        interceptorThread.start();
+
+        logger.info("网络拦截器服务已启动，监听系统网络请求");
+        logger.info("已配置 {} 个代理服务器",
+                config.getProxyServers() != null ? config.getProxyServers().size() : 0);
     }
 
     /**
@@ -151,6 +171,8 @@ public class JpcServerApplication {
      */
     private void startWebServer() {
         this.webServer = new WebServer(vertx, config, configService, trafficMonitorService);
+        // 规则增删改后同步给拦截器（含首次启动）
+        webServer.setRulesChangeListener(this::ensureInterceptorRunning);
         webServer.start();
         logger.info("Web 服务已启动");
     }

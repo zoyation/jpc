@@ -22,7 +22,7 @@
         <appender-ref ref="FILE" />
     </root>
 
-    <logger name="com.tony.jpc" level="INFO" />
+    <logger name="com.tony.jpc" level="DEBUG" />
     <logger name="io.netty" level="INFO" />
     <logger name="io.vertx" level="INFO" />
 </configuration>

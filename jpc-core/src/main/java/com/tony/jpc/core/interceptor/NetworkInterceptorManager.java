@@ -115,13 +115,12 @@ public class NetworkInterceptorManager {
     public void updateRules(List<ProxyRule> rules) {
         if (ruleMatcher != null) {
             ruleMatcher.updateRules(rules);
-            
-            // 如果使用的是 Windows WinDivert 拦截器，清空其规则匹配缓存
-            if (activeInterceptor instanceof WindowsWinDivertInterceptor) {
-                ((WindowsWinDivertInterceptor) activeInterceptor).clearRuleMatchCache();
-            }
-            
-            logger.info("代理规则已更新，共 {} 条规则", rules.size());
+        }
+
+        // 把新规则同步给运行中的拦截器（内部会刷新匹配器并清空规则/直连缓存）
+        if (activeInterceptor != null) {
+            activeInterceptor.updateRules(rules);
+            logger.info("代理规则已更新，共 {} 条规则", rules == null ? 0 : rules.size());
         }
     }
     
