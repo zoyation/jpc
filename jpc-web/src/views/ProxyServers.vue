@@ -133,7 +133,7 @@
       
       <!-- 执行顺序说明 -->
       <el-alert
-        title="代理规则按从上到下的顺序依次匹配，第一条匹配的规则生效。可通过“上移”、“下移”按钮调整规则优先级。"
+        title="代理规则按从上到下的顺序依次匹配，第一条命中的规则生效。规则需同时满足“应用名称或应用路径匹配”和“目标地址匹配”才命中。可通过“上移”、“下移”按钮调整规则优先级。"
         type="warning"
         :closable="false"
         show-icon
@@ -456,7 +456,7 @@
 import { ref, onMounted, computed, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowUp, ArrowDown, FolderOpened, DocumentCopy } from '@element-plus/icons-vue'
-import { getProxyServers, addProxyServer, updateProxyServer, deleteProxyServer, testProxyConnection, getRules, addRule, updateRule, deleteRule } from '@/api'
+import { getProxyServers, addProxyServer, updateProxyServer, deleteProxyServer, testProxyConnection, getRules, addRule, updateRule, deleteRule, getProcessPathsByName } from '@/api'
 
 // 代理服务器相关
 const servers = ref([])
@@ -1209,16 +1209,42 @@ const selectAppName = () => {
 }
 
 // 处理应用名称文件选择
-const handleAppNameSelect = (event) => {
+const handleAppNameSelect = async (event) => {
   const file = event.target.files[0]
-  if (file) {
-    // 获取文件的完整路径（浏览器安全限制，只能获取文件名）
-    // 在 Electron 或桌面应用中可以获取完整路径
-    ruleForm.value.appName = file.path || file.name
-    ElMessage.success(`已选择: ${file.name}`)
-  }
   // 清空 input，允许重复选择同一文件
   event.target.value = ''
+  if (!file) return
+
+  // 浏览器只提供文件名，拿不到真实路径；只有在桌面壳（如 Electron）里才有 file.path
+  const fullPath = file.path || ''
+  ruleForm.value.appName = fullPath.split(/[\\/]/).pop() || file.name
+  ruleForm.value.appPath = fullPath
+
+  if (!fullPath) {
+    await fillAppPathFromRunningProcess(ruleForm.value.appName)
+  }
+}
+
+// 从正在运行的进程里查找同名进程，自动填充应用路径
+const fillAppPathFromRunningProcess = async (appName) => {
+  try {
+    const res = await getProcessPathsByName(appName)
+    const paths = (res.success && res.data && res.data.paths) || []
+    if (paths.length > 0) {
+      ruleForm.value.appPath = paths[0]
+      ElMessage.success({
+        message: paths.length > 1
+          ? `已选择: ${appName}，有 ${paths.length} 个同名进程，已填入第一个的路径`
+          : `已选择: ${appName}，已自动填入应用路径`,
+        duration: 3000
+      })
+    } else {
+      ElMessage.info(`已选择: ${appName}，未找到运行中的同名进程，请手动填写应用路径`)
+    }
+  } catch (error) {
+    console.error('查找应用路径失败:', error)
+    ElMessage.warning(`已选择: ${appName}，查找应用路径失败，请手动填写`)
+  }
 }
 
 // 复制服务器地址

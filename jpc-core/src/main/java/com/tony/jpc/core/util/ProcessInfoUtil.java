@@ -4,6 +4,10 @@ import com.sun.jna.Native;
 import com.sun.jna.Pointer;
 import com.sun.jna.Structure;
 import com.sun.jna.Memory;
+import com.sun.jna.platform.win32.Kernel32;
+import com.sun.jna.platform.win32.Psapi;
+import com.sun.jna.platform.win32.WinNT;
+import com.sun.jna.ptr.IntByReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -279,6 +283,76 @@ public class ProcessInfoUtil {
         return pids;
     }
     
+    /**
+     * 按进程名查找正在运行的进程的完整路径（去重，保持枚举顺序）。
+     * <p>
+     * 直接枚举进程并读取镜像路径，不经过 tasklist/wmic，进程名不会被拼进命令行。
+     * 路径取法与拦截器识别进程时一致（GetModuleFileNameExW），因此结果可直接用于规则的应用路径匹配。
+     *
+     * @param processName 进程名（如 chrome.exe），按文件名忽略大小写比较
+     * @return 进程完整路径列表；没有运行中的同名进程时为空列表
+     */
+    public static List<String> getProcessPathsByName(String processName) {
+        List<String> paths = new ArrayList<>();
+        if (processName == null || processName.trim().isEmpty()) {
+            return paths;
+        }
+        String targetName = processName.trim();
+
+        try {
+            int[] pids = new int[1024];
+            IntByReference bytesReturned = new IntByReference();
+            // 返回的长度等于缓冲区大小说明进程太多放不下，扩大后重试
+            while (!Psapi.INSTANCE.EnumProcesses(pids, pids.length * 4, bytesReturned)
+                    || bytesReturned.getValue() == pids.length * 4) {
+                if (bytesReturned.getValue() < pids.length * 4) {
+                    return paths;   // 调用失败
+                }
+                pids = new int[pids.length * 2];
+            }
+
+            int count = bytesReturned.getValue() / 4;
+            for (int i = 0; i < count; i++) {
+                String path = getProcessImagePath(pids[i]);
+                if (path == null) {
+                    continue;
+                }
+                int lastSlash = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
+                String fileName = path.substring(lastSlash + 1);
+                if (fileName.equalsIgnoreCase(targetName) && !paths.contains(path)) {
+                    paths.add(path);
+                }
+            }
+        } catch (Exception e) {
+            logger.warn("按进程名 {} 查找进程路径失败", processName, e);
+        }
+
+        return paths;
+    }
+
+    /**
+     * 读取指定进程的可执行文件完整路径。
+     *
+     * @return 完整路径；进程已退出、无权限读取或失败时返回 null
+     */
+    public static String getProcessImagePath(int processId) {
+        if (processId <= 0) {
+            return null;
+        }
+        WinNT.HANDLE process = Kernel32.INSTANCE.OpenProcess(
+                WinNT.PROCESS_QUERY_LIMITED_INFORMATION, false, processId);
+        if (process == null || WinNT.INVALID_HANDLE_VALUE.equals(process)) {
+            return null;
+        }
+        try {
+            char[] pathBuffer = new char[2048];
+            int pathLength = Psapi.INSTANCE.GetModuleFileNameExW(process, null, pathBuffer, pathBuffer.length);
+            return pathLength > 0 ? new String(pathBuffer, 0, pathLength) : null;
+        } finally {
+            Kernel32.INSTANCE.CloseHandle(process);
+        }
+    }
+
     /**
      * 通过 wmic 命令获取进程的详细信息
      * 

@@ -85,6 +85,15 @@ export function deleteRule(id) {
   })
 }
 
+// 按进程名查找运行中进程的完整路径
+export function getProcessPathsByName(name) {
+  return request({
+    url: '/processes/path',
+    method: 'get',
+    params: { name }
+  })
+}
+
 // 获取流量统计
 export function getTrafficStats() {
   return request({

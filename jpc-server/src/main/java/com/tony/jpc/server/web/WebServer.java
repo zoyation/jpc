@@ -5,12 +5,14 @@ import com.tony.jpc.common.model.JpcConfig;
 import com.tony.jpc.common.model.ProxyRule;
 import com.tony.jpc.common.model.ProxyServerConfig;
 import com.tony.jpc.common.util.JsonUtil;
+import com.tony.jpc.core.util.ProcessInfoUtil;
 import com.tony.jpc.server.service.ConfigService;
 import com.tony.jpc.server.service.TrafficMonitorService;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
+import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.web.Router;
 import io.vertx.ext.web.handler.BodyHandler;
@@ -368,6 +370,38 @@ public class WebServer {
             ctx.response()
                     .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
                     .end(response.encodePrettily());
+        });
+
+        // ==================== 进程查询 API ====================
+
+        // 按进程名查找运行中进程的完整路径（规则编辑时自动填充应用路径）
+        router.get("/api/processes/path").handler(ctx -> {
+            String name = ctx.request().getParam("name");
+            // 进程名不会进入命令行，这里只做基本合法性检查
+            if (name == null || !name.matches("[^\\\\/:*?\"<>|\\p{Cntrl}]{1,260}")) {
+                ctx.response().setStatusCode(400)
+                        .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                        .end("{\"success\": false, \"message\": \"进程名不合法\"}");
+                return;
+            }
+
+            vertx.executeBlocking(() -> ProcessInfoUtil.getProcessPathsByName(name), false).onComplete(result -> {
+                JsonObject response = new JsonObject();
+                if (result.succeeded()) {
+                    JsonObject data = new JsonObject();
+                    data.put("name", name);
+                    data.put("paths", new JsonArray(result.result()));
+                    response.put("success", true);
+                    response.put("data", data);
+                } else {
+                    logger.error("查找进程路径失败: {}", name, result.cause());
+                    response.put("success", false);
+                    response.put("message", "查找进程路径失败: " + result.cause().getMessage());
+                }
+                ctx.response()
+                        .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                        .end(response.encodePrettily());
+            });
         });
 
         // ==================== 流量监控 API ====================
