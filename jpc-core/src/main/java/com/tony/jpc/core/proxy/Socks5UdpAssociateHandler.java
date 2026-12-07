@@ -75,6 +75,10 @@ public class Socks5UdpAssociateHandler extends ChannelInboundHandlerAdapter {
     
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+        if (!(msg instanceof ByteBuf)) {
+            super.channelRead(ctx, msg);
+            return;
+        }
         ByteBuf buf = (ByteBuf) msg;
         
         try {

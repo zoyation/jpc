@@ -3,6 +3,7 @@ package com.tony.jpc.common.util;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.tony.jpc.common.constant.JpcConstants;
 import com.tony.jpc.common.model.JpcConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -84,7 +85,7 @@ public class JsonUtil {
      * 保存 JPC 配置到文件
      */
     public static void saveConfig(JpcConfig config, String configDir) throws IOException {
-        String configPath = Paths.get(configDir, "jpc-config.json").toString();
+        String configPath = Paths.get(configDir, JpcConstants.CONFIG_FILE).toString();
         writeToJsonFile(configPath, config);
     }
     
@@ -92,7 +93,7 @@ public class JsonUtil {
      * 从文件加载 JPC 配置
      */
     public static JpcConfig loadConfig(String configDir) throws IOException {
-        String configPath = Paths.get(configDir, "jpc-config.json").toString();
+        String configPath = Paths.get(configDir, JpcConstants.CONFIG_FILE).toString();
         JpcConfig config = readFromJsonFile(configPath, JpcConfig.class);
         if (config == null) {
             // 如果配置文件不存在，创建默认配置

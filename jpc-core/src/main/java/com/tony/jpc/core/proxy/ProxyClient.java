@@ -221,7 +221,7 @@ public class ProxyClient {
                         logger.error("创建代理连接失败: {}", poolKey, f.cause());
                     } else {
                         Channel channel = f.channel();
-                        logger.info("创建代理连接并准备握手: {}, 当前连接数: {}", poolKey, connectionCount.get());
+                        logger.debug("创建代理连接并准备握手: {}, 当前连接数: {}", poolKey, connectionCount.get());
 
                         // 连接关闭（含握手失败、正常关闭）时释放槽位
                         channel.closeFuture().addListener(closeFuture -> {

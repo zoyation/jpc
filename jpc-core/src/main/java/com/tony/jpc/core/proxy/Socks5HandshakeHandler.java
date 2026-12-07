@@ -79,6 +79,10 @@ public class Socks5HandshakeHandler extends ChannelInboundHandlerAdapter {
     
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+        if (!(msg instanceof ByteBuf)) {
+            super.channelRead(ctx, msg);
+            return;
+        }
         ByteBuf buf = (ByteBuf) msg;
         
         try {
@@ -254,7 +258,7 @@ public class Socks5HandshakeHandler extends ChannelInboundHandlerAdapter {
         // 跳过剩余地址信息
         skipAddress(buf, atyp);
         
-        logger.info("SOCKS5 代理连接建立成功: {}:{} -> {}:{}", 
+        logger.debug("SOCKS5 代理连接建立成功: {}:{} -> {}:{}", 
                 proxyServer.getHost(), proxyServer.getPort(), targetHost, targetPort);
         
         // 移除握手处理器，连接已准备好传输数据

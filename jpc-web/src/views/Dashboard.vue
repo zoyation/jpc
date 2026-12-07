@@ -71,7 +71,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getTrafficStats, clearTrafficStats } from '@/api'
 import dayjs from 'dayjs'
@@ -115,13 +115,20 @@ const formatTime = (timestamp) => {
   return dayjs(timestamp).format('YYYY-MM-DD HH:mm:ss')
 }
 
+// 每 5 秒自动刷新
+let refreshTimer = null
+
 onMounted(() => {
   loadTrafficData()
-  
-  // 每 5 秒自动刷新
-  setInterval(() => {
-    loadTrafficData()
-  }, 5000)
+  refreshTimer = setInterval(loadTrafficData, 5000)
+})
+
+// 离开页面时停止轮询，避免定时器泄漏继续请求
+onBeforeUnmount(() => {
+  if (refreshTimer) {
+    clearInterval(refreshTimer)
+    refreshTimer = null
+  }
 })
 </script>
 

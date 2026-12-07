@@ -90,7 +90,7 @@ public class HttpConnectHandler extends ChannelInboundHandlerAdapter {
             
             if (status.code() == 200) {
                 // CONNECT 成功
-                logger.info("HTTP CONNECT 代理连接建立成功: {}:{} -> {}:{}",
+                logger.debug("HTTP CONNECT 代理连接建立成功: {}:{} -> {}:{}",
                         proxyServer.getHost(), proxyServer.getPort(), targetHost, targetPort);
                 
                 // 移除 HTTP 解码器和握手处理器，连接已准备好传输原始数据
@@ -102,7 +102,7 @@ public class HttpConnectHandler extends ChannelInboundHandlerAdapter {
             } else {
                 // CONNECT 失败
                 String errorMsg = "HTTP CONNECT 失败: " + status;
-                logger.error(errorMsg);
+                logger.error("{}", errorMsg);
                 future.completeExceptionally(new RuntimeException(errorMsg));
                 ctx.close();
             }

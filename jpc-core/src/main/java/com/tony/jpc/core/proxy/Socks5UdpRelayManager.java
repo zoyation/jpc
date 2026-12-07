@@ -236,13 +236,13 @@ public class Socks5UdpRelayManager {
         try {
             // 验证是否来自 UDP 中继地址
             if (!sender.equals(udpRelayAddress)) {
-                logger.warn("收到非中继地址的 UDP 数据包: {}", sender);
+                logger.debug("收到非中继地址的 UDP 数据包: {}", sender);
                 return;
             }
             
             // 解析 SOCKS5 UDP 数据包头部
             if (buf.readableBytes() < 10) {
-                logger.warn("UDP 数据包太短");
+                logger.debug("UDP 数据包太短");
                 return;
             }
             
@@ -251,7 +251,7 @@ public class Socks5UdpRelayManager {
             // FRAG (1 byte)
             byte frag = buf.readByte();
             if (frag != 0) {
-                logger.warn("不支持的分片 UDP 数据包: frag={}", frag);
+                logger.debug("不支持的分片 UDP 数据包: frag={}", frag);
                 return;
             }
             // ATYP (1 byte)
@@ -281,7 +281,7 @@ public class Socks5UdpRelayManager {
                 targetHost = java.net.InetAddress.getByAddress(addrBytes).getHostAddress();
                 targetPort = buf.readUnsignedShort();
             } else {
-                logger.warn("不支持的地址类型: {}", atyp);
+                logger.debug("不支持的地址类型: {}", atyp);
                 return;
             }
             
@@ -296,7 +296,7 @@ public class Socks5UdpRelayManager {
             // 关联回原始客户端并注入回网络栈
             InetSocketAddress clientAddr = clientByTarget.get(targetHost + ":" + targetPort);
             if (clientAddr == null) {
-                logger.warn("无法找到 UDP 响应对应的客户端: {}:{}", targetHost, targetPort);
+                logger.debug("无法找到 UDP 响应对应的客户端: {}:{}", targetHost, targetPort);
                 return;
             }
             

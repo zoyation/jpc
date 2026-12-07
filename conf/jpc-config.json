@@ -19,8 +19,8 @@
   } ],
   "rules" : [ {
     "id" : "rule_1795954839947_95316759",
-    "appName" : "222",
-    "appPath" : "222",
+    "appName" : "msedge.exe",
+    "appPath" : "C:\\Program Files (x86)\\Microsoft\\Edge\\Application",
     "action" : "PROXY",
     "proxyServerIndex" : 0,
     "proxyServerId" : null,
@@ -31,7 +31,7 @@
     "targetPorts" : "",
     "priority" : 100,
     "createTime" : 1795954839956,
-    "updateTime" : 1796390151665
+    "updateTime" : 1796620164155
   } ],
   "logLevel" : "INFO",
   "verboseLogging" : false,

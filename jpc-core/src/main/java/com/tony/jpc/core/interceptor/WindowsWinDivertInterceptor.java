@@ -97,6 +97,42 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
      */
     private static final int RULE_MATCH_CACHE_MAX_SIZE = 1000;
 
+    /** WinDivert 过滤规则：捕获所有出站流量，排除发往本地回环地址的请求 */
+    private static final String WIN_DIVERT_FILTER =
+            "outbound and not ip.DstAddr == " + JpcConstants.LOOPBACK_ADDRESS;
+
+    /** IP 协议号：TCP */
+    private static final int PROTOCOL_TCP = 6;
+
+    /** IP 协议号：UDP */
+    private static final int PROTOCOL_UDP = 17;
+
+    /**
+     * 系统服务端口，直接放行不代理：DNS, DHCP, NTP, NetBIOS, SSDP, mDNS, LLMNR
+     */
+    private static final int[] BYPASS_DST_PORTS = {53, 67, 68, 123, 137, 138, 139, 445, 1900, 5353, 5355};
+
+    /**
+     * 是否是需要直接放行的系统服务端口
+     */
+    private static boolean isBypassPort(int port) {
+        for (int bypassPort : BYPASS_DST_PORTS) {
+            if (bypassPort == port) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Win32 错误码：ERROR_IO_PENDING（异步 I/O 进行中） */
+    private static final int ERROR_IO_PENDING = 997;
+
+    /** Win32 错误码：ERROR_OPERATION_ABORTED（操作已中止，句柄被关闭） */
+    private static final int ERROR_OPERATION_ABORTED = 116;
+
+    /** Win32 错误码：ERROR_INSUFFICIENT_BUFFER（缓冲区不足） */
+    private static final int ERROR_INSUFFICIENT_BUFFER = 122;
+
     /**
      * 上次更新端口映射的时间
      */
@@ -290,7 +326,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
 
         // 构建过滤规则：过滤所有输出本地请求，不包括发往本地的请求
         // WinDivert 过滤规则语法参考：https://github.com/basil00/Divert/wiki/WinDivert-Filter-Language
-        String filter = "outbound and not ip.DstAddr == 127.0.0.1";  // 捕获所有出站流量，排除发往本地回环地址的请求
+        String filter = WIN_DIVERT_FILTER;
         // 其他常用过滤规则示例：
         // "outbound" - 只捕获出站流量
         // "inbound" - 只捕获入站流量
@@ -439,7 +475,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
                         // 每 10 秒记录一次统计信息
                         long now = System.currentTimeMillis();
                         if (now - lastLogTime > 10000) {
-                            logger.info("已拦截 {} 个数据包，丢包 {} 个", packetCount, droppedCount);
+                            logger.debug("已拦截 {} 个数据包，丢包 {} 个", packetCount, droppedCount);
                             lastLogTime = now;
                         }
 
@@ -518,13 +554,13 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
 
             // ERROR_IO_PENDING (997) 表示异步操作未完成，继续等待
             // 这不是错误，但 WinDivertRecv 是阻塞调用，不应该返回这个错误
-            if (errorCode == 997) {
+            if (errorCode == ERROR_IO_PENDING) {
                 logger.debug("WinDivertRecv 返回 ERROR_IO_PENDING，继续等待");
                 return -1;
             }
 
             // ERROR_NO_DATA (116) 表示没有更多数据，正常情况
-            if (errorCode == 116) {
+            if (errorCode == ERROR_OPERATION_ABORTED) {
                 return -1;
             }
 
@@ -573,7 +609,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             int protocol = packet.get(9) & 0xFF;
 
             // 只处理TCP和UDP，其他协议直接转发
-            if (protocol != 6 && protocol != 17) {
+            if (protocol != PROTOCOL_TCP && protocol != PROTOCOL_UDP) {
                 return true;
             }
 
@@ -591,9 +627,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
 
             // 常见不需要代理的端口快速判断
             // 本地回环、局域网通信等可以直接转发
-            if (dstPort == 53 || dstPort == 67 || dstPort == 68 || dstPort == 123 ||
-                    dstPort == 137 || dstPort == 138 || dstPort == 139 || dstPort == 445 ||
-                    dstPort == 1900 || dstPort == 5353 || dstPort == 5355) { // DNS, DHCP, NTP, NetBIOS, SSDP, mDNS, LLMNR
+            if (isBypassPort(dstPort)) {
                 logger.debug("快速路径放行(系统端口 {})：{}:{}",
                         dstPort, extractDstIp(packet), dstPort);
                 return true;
@@ -643,7 +677,6 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             }
             // 使用缓存的规则匹配结果（key 中包含目标地址和端口，避免不同目标共用缓存）
             String dstHost = packetInfo.dstIp.getHostString();
-            logger.info("dstHost:{}", dstHost);
             long connKey = buildDirectKey(packetInfo.dstIp.getAddress().getAddress(),
                     packetInfo.srcIp.getPort(), packetInfo.dstIp.getPort());
             // 直连缓存命中：该连接已判定无需代理，直接转发，跳过进程识别与规则匹配
@@ -1165,7 +1198,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             }
 
             // 检查协议是否为 SOCKS5
-            if (!"SOCKS5".equalsIgnoreCase(proxyServer.getProtocol())) {
+            if (!JpcConstants.PROXY_SOCKS5.equalsIgnoreCase(proxyServer.getProtocol())) {
                 logger.warn("UDP 代理仅支持 SOCKS5 协议，当前协议: {}", proxyServer.getProtocol());
                 return;
             }
@@ -1208,7 +1241,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
 
         // 返回第一个启用的 SOCKS5 代理服务器
         for (ProxyServerConfig server : proxyServers) {
-            if (server.getEnabled() && "SOCKS5".equalsIgnoreCase(server.getProtocol())) {
+            if (server.getEnabled() && JpcConstants.PROXY_SOCKS5.equalsIgnoreCase(server.getProtocol())) {
                 return server;
             }
         }
@@ -1574,7 +1607,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
      */
     private ProcessInfo getProcessInfo(int processId) {
         if (processId <= 0) {
-            return new ProcessInfo("unknown", "");
+            return new ProcessInfo(JpcConstants.UNKNOWN_APP, "");
         }
         ProcessInfo cached = processInfoCache.get(processId);
         if (cached != null) {
@@ -1623,7 +1656,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             logger.debug("获取进程信息失败: {}", processId, e);
         }
 
-        return new ProcessInfo("unknown", "");
+        return new ProcessInfo(JpcConstants.UNKNOWN_APP, "");
     }
 
     /**

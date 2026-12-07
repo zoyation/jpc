@@ -99,6 +99,10 @@ public class Socks4HandshakeHandler extends ChannelInboundHandlerAdapter {
     
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+        if (!(msg instanceof ByteBuf)) {
+            super.channelRead(ctx, msg);
+            return;
+        }
         ByteBuf buf = (ByteBuf) msg;
         
         try {
@@ -139,7 +143,7 @@ public class Socks4HandshakeHandler extends ChannelInboundHandlerAdapter {
                 return;
             }
             
-            logger.info("SOCKS4 代理连接建立成功: {}:{} -> {}:{}",
+            logger.debug("SOCKS4 代理连接建立成功: {}:{} -> {}:{}",
                     proxyServer.getHost(), proxyServer.getPort(), targetHost, targetPort);
             
             // 移除握手处理器，连接已准备好传输数据

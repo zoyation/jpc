@@ -1,5 +1,6 @@
 package com.tony.jpc.common.model;
 
+import com.tony.jpc.common.constant.JpcConstants;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -24,18 +25,21 @@ public class ProxyRule {
     private String appPath;
     
     /** 操作类型：DIRECT(直连), BLOCK(终止), PROXY(代理) */
-    private String action = "PROXY";
-    
+    @Builder.Default
+    private String action = JpcConstants.ACTION_PROXY;
+
     /** 使用的代理服务器索引（对应代理服务器列表的索引） */
+    @Builder.Default
     private Integer proxyServerIndex = -1;
-    
+
     /** 使用的代理服务器 ID（已废弃，保留以兼容旧数据） */
     private String proxyServerId;
-    
+
     /** 代理协议类型 */
     private String protocol;
-    
+
     /** 是否启用此规则 */
+    @Builder.Default
     private Boolean enabled = true;
     
     /** 规则描述 */
@@ -59,6 +63,7 @@ public class ProxyRule {
     private String targetPorts;
     
     /** 优先级（数字越小优先级越高） */
+    @Builder.Default
     private Integer priority = 100;
     
     /** 创建时间 */

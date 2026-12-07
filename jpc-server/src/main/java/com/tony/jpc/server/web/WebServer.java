@@ -78,7 +78,7 @@ public class WebServer {
     public void start() {
         HttpServerOptions options = new HttpServerOptions()
                 .setPort(config.getWebPort())
-                .setHost("0.0.0.0");
+                .setHost(JpcConstants.BIND_ALL_ADDRESS);
 
         httpServer = vertx.createHttpServer(options);
 
@@ -165,7 +165,7 @@ public class WebServer {
                         .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
                         .end("{\"success\": true, \"message\": \"配置已更新\"}");
             } catch (Exception e) {
-                ctx.response().setStatusCode(500).end("{\"success\": false, \"message\": \"" + e.getMessage() + "\"}");
+                ctx.response().setStatusCode(500).end(errorJson(e.getMessage()));
             }
         });
 
@@ -189,7 +189,7 @@ public class WebServer {
                 if (body == null || body.isEmpty()) {
                     ctx.response().setStatusCode(400)
                             .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
-                            .end("{\"success\": false, \"message\": \"请求体不能为空\"}");
+                            .end(errorJson("请求体不能为空"));
                     return;
                 }
 
@@ -205,7 +205,7 @@ public class WebServer {
                 logger.error("添加代理服务器失败", e);
                 ctx.response().setStatusCode(500)
                         .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
-                        .end("{\"success\": false, \"message\": \"" + e.getMessage() + "\"}");
+                        .end(errorJson(e.getMessage()));
             }
         });
 
@@ -217,7 +217,7 @@ public class WebServer {
                 if (body == null || body.isEmpty()) {
                     ctx.response().setStatusCode(400)
                             .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
-                            .end("{\"success\": false, \"message\": \"请求体不能为空\"}");
+                            .end(errorJson("请求体不能为空"));
                     return;
                 }
 
@@ -232,7 +232,7 @@ public class WebServer {
                 logger.error("更新代理服务器失败", e);
                 ctx.response().setStatusCode(500)
                         .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
-                        .end("{\"success\": false, \"message\": \"" + e.getMessage() + "\"}");
+                        .end(errorJson(e.getMessage()));
             }
         });
 
@@ -254,7 +254,7 @@ public class WebServer {
                 if (body == null || body.isEmpty()) {
                     ctx.response().setStatusCode(400)
                             .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
-                            .end("{\"success\": false, \"message\": \"请求体不能为空\"}");
+                            .end(errorJson("请求体不能为空"));
                     return;
                 }
 
@@ -283,7 +283,7 @@ public class WebServer {
                 logger.error("测试代理连接失败", e);
                 ctx.response().setStatusCode(500)
                         .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
-                        .end("{\"success\": false, \"message\": \"" + e.getMessage() + "\"}");
+                        .end(errorJson(e.getMessage()));
             }
         });
 
@@ -307,7 +307,7 @@ public class WebServer {
                 if (body == null || body.isEmpty()) {
                     ctx.response().setStatusCode(400)
                             .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
-                            .end("{\"success\": false, \"message\": \"请求体不能为空\"}");
+                            .end(errorJson("请求体不能为空"));
                     return;
                 }
 
@@ -324,7 +324,7 @@ public class WebServer {
                 logger.error("添加规则失败", e);
                 ctx.response().setStatusCode(500)
                         .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
-                        .end("{\"success\": false, \"message\": \"" + e.getMessage() + "\"}");
+                        .end(errorJson(e.getMessage()));
             }
         });
 
@@ -336,7 +336,7 @@ public class WebServer {
                 if (body == null || body.isEmpty()) {
                     ctx.response().setStatusCode(400)
                             .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
-                            .end("{\"success\": false, \"message\": \"请求体不能为空\"}");
+                            .end(errorJson("请求体不能为空"));
                     return;
                 }
 
@@ -354,7 +354,7 @@ public class WebServer {
                 logger.error("更新规则失败", e);
                 ctx.response().setStatusCode(500)
                         .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
-                        .end("{\"success\": false, \"message\": \"" + e.getMessage() + "\"}");
+                        .end(errorJson(e.getMessage()));
             }
         });
 
@@ -381,7 +381,7 @@ public class WebServer {
             if (name == null || !name.matches("[^\\\\/:*?\"<>|\\p{Cntrl}]{1,260}")) {
                 ctx.response().setStatusCode(400)
                         .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
-                        .end("{\"success\": false, \"message\": \"进程名不合法\"}");
+                        .end(errorJson("进程名不合法"));
                 return;
             }
 
@@ -449,6 +449,16 @@ public class WebServer {
                     .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
                     .end(response.encodePrettily());
         });
+    }
+
+    /**
+     * 统一的失败响应 JSON。不能用字符串拼接构造：消息里出现引号或换行会产生非法 JSON。
+     */
+    private static String errorJson(String message) {
+        return new JsonObject()
+                .put("success", false)
+                .put("message", message == null ? "" : message)
+                .encode();
     }
 
     /**

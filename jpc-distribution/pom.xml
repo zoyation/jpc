@@ -44,6 +44,26 @@
                     </execution>
                 </executions>
             </plugin>
+
+            <!-- 把运行期依赖收集到 target/jpackage-input，供 scripts/package.* 里的 jpackage 使用 -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <version>3.7.0</version>
+                <executions>
+                    <execution>
+                        <id>copy-jpackage-input</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>copy-dependencies</goal>
+                        </goals>
+                        <configuration>
+                            <outputDirectory>${project.build.directory}/jpackage-input</outputDirectory>
+                            <includeScope>runtime</includeScope>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             
             <!-- 执行脚本生成 -->
             <plugin>

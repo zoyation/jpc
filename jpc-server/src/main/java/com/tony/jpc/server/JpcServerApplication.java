@@ -82,8 +82,12 @@ public class JpcServerApplication {
      * 初始化配置目录
      */
     private String initializeConfigDirectory() {
-        String baseDir = System.getProperty("user.dir");
-        String configDir = Paths.get(baseDir, JpcConstants.CONFIG_DIR).toString();
+        // 优先使用 -Dconfig.dir 指定的目录（打包成 exe 后由启动参数指定），
+        // 未指定时使用工作目录下的 conf
+        String configDir = System.getProperty(JpcConstants.CONFIG_DIR_PROPERTY);
+        if (configDir == null || configDir.trim().isEmpty()) {
+            configDir = Paths.get(System.getProperty("user.dir"), JpcConstants.CONFIG_DIR).toString();
+        }
 
         File dir = new File(configDir);
         if (!dir.exists()) {

@@ -18,15 +18,19 @@ public class TrafficStats {
     private String appName;
     
     /** 请求总数 */
+    @Builder.Default
     private Long totalRequests = 0L;
     
     /** 上传字节数 */
+    @Builder.Default
     private Long uploadBytes = 0L;
     
     /** 下载字节数 */
+    @Builder.Default
     private Long downloadBytes = 0L;
     
     /** 当前活跃连接数 */
+    @Builder.Default
     private Integer activeConnections = 0;
     
     /** 最后一次请求时间 */

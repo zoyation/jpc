@@ -43,6 +43,7 @@ public class ProxyServerConfig {
     /**
      * 是否启用认证
      */
+    @Builder.Default
     private Boolean authEnabled = false;
 
     /**
@@ -53,31 +54,37 @@ public class ProxyServerConfig {
     /**
      * 是否使用SOCKS4A扩展协议（SOCKS4专用）
      */
+    @Builder.Default
     private Boolean socks4a = false;
 
     /**
      * 是否启用
      */
+    @Builder.Default
     private Boolean enabled = true;
 
     /**
      * 连接超时时间（毫秒）
      */
+    @Builder.Default
     private Integer connectTimeout = 10000;
 
     /**
      * 读取超时时间（毫秒）
      */
+    @Builder.Default
     private Integer readTimeout = 30000;
 
     /**
      * 连接池最大连接数（空闲 + 在途 + 使用中）
      */
+    @Builder.Default
     private Integer maxConnections = 100;
 
     /**
      * 连接池最小空闲连接数（预热目标）
      */
+    @Builder.Default
     private Integer minIdleConnections = 5;
 
     /**

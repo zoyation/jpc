@@ -1,5 +1,6 @@
 package com.tony.jpc.core.handler;
 
+import com.tony.jpc.common.constant.JpcConstants;
 import com.tony.jpc.common.model.TrafficStats;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,7 +29,7 @@ public class TrafficRecorder {
     private static final AtomicLong totalRequests = new AtomicLong(0);
     
     /** 无法识别应用名时的兜底值 */
-    private static final String UNKNOWN_APP = "unknown";
+    private static final String UNKNOWN_APP = JpcConstants.UNKNOWN_APP;
 
     /**
      * 规范化应用名，保证可作为 Map 的键

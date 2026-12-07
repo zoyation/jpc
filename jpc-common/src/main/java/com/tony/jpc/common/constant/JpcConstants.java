@@ -57,6 +57,40 @@ public class JpcConstants {
      */
     public static final String PROXY_DIRECT = "DIRECT";
 
+    // ==================== 规则动作 ====================
+
+    /**
+     * 规则动作：走代理
+     */
+    public static final String ACTION_PROXY = "PROXY";
+
+    /**
+     * 规则动作：直连
+     */
+    public static final String ACTION_DIRECT = "DIRECT";
+
+    /**
+     * 规则动作：阻断
+     */
+    public static final String ACTION_BLOCK = "BLOCK";
+
+    // ==================== 通用值 ====================
+
+    /**
+     * 无法识别应用时的兜底名称
+     */
+    public static final String UNKNOWN_APP = "unknown";
+
+    /**
+     * 监听所有网卡地址
+     */
+    public static final String BIND_ALL_ADDRESS = "0.0.0.0";
+
+    /**
+     * 本机回环地址
+     */
+    public static final String LOOPBACK_ADDRESS = "127.0.0.1";
+
     // ==================== 端口配置 ====================
 
     /**
@@ -67,7 +101,7 @@ public class JpcConstants {
     /**
      * 默认 Web 管理端口
      */
-    public static final int DEFAULT_WEB_PORT = 8080;
+    public static final int DEFAULT_WEB_PORT = 9090;
 
     // ==================== 操作系统类型 ====================
 
@@ -102,6 +136,18 @@ public class JpcConstants {
      * 流量统计文件
      */
     public static final String TRAFFIC_FILE = "traffic-stats.json";
+
+    // ==================== 系统属性 ====================
+
+    /**
+     * 配置目录系统属性（-Dconfig.dir=...，不设则默认工作目录下的 conf）
+     */
+    public static final String CONFIG_DIR_PROPERTY = "config.dir";
+
+    /**
+     * 日志目录系统属性（-Dlog.dir=...，由 logback.xml 使用）
+     */
+    public static final String LOG_DIR_PROPERTY = "log.dir";
 
     // ==================== HTTP 响应头 ====================
 

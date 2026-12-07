@@ -20,6 +20,9 @@ import java.util.*;
 public class ProcessInfoUtil {
     
     private static final Logger logger = LoggerFactory.getLogger(ProcessInfoUtil.class);
+
+    /** Win32 错误码：ERROR_INSUFFICIENT_BUFFER（缓冲区不足） */
+    private static final int ERROR_INSUFFICIENT_BUFFER = 122;
     
     /**
      * TCP 表条目结构 (MIB_TCPROW_OWNER_PID)
@@ -110,7 +113,7 @@ public class ProcessInfoUtil {
             int ret = IphlpapiExt.INSTANCE.GetExtendedTcpTable(
                     null, size, true, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
             
-            if (ret != 122) { // ERROR_INSUFFICIENT_BUFFER = 122
+            if (ret != ERROR_INSUFFICIENT_BUFFER) {
                 logger.warn("GetExtendedTcpTable 第一次调用失败，错误代码: {}", ret);
                 return result;
             }
@@ -242,7 +245,16 @@ public class ProcessInfoUtil {
      */
     public static List<Integer> getProcessIdsByName(String processName) {
         List<Integer> pids = new ArrayList<>();
-        
+
+        if (processName == null || processName.trim().isEmpty()) {
+            return pids;
+        }
+        // 进程名会拼进 tasklist 命令，禁止可能破坏命令行的字符
+        if (!processName.matches("[^\\p{Cntrl}\"&|;<>^%`]+")) {
+            logger.warn("拒绝执行不安全的进程名查询: {}", processName);
+            return pids;
+        }
+
         try {
             // 执行命令: tasklist /FI "IMAGENAME eq <name>" /FO CSV /NH
             String command = "cmd.exe /c tasklist /FI \"IMAGENAME eq " + processName + "\" /FO CSV /NH";

@@ -1,5 +1,6 @@
 package com.tony.jpc.common.model;
 
+import com.tony.jpc.common.constant.JpcConstants;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -19,7 +20,7 @@ public class JpcConfig {
 
     /** Web 管理界面端口 */
     @Builder.Default
-    private Integer webPort = 9090;
+    private Integer webPort = JpcConstants.DEFAULT_WEB_PORT;
     
     /** 代理服务器列表 */
     @Builder.Default
