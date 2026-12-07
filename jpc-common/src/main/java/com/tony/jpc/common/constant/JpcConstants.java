@@ -91,6 +91,18 @@ public class JpcConstants {
      */
     public static final String LOOPBACK_ADDRESS = "127.0.0.1";
 
+    // ==================== Web 路径前缀 ====================
+
+    /**
+     * 前端页面统一前缀（页面与静态资源都在 /jpc/ 下）
+     */
+    public static final String WEB_BASE_PATH = "/jpc";
+
+    /**
+     * 后端接口统一前缀
+     */
+    public static final String API_BASE_PATH = WEB_BASE_PATH + "/api";
+
     // ==================== 端口配置 ====================
 
     /**

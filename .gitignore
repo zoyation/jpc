@@ -17,6 +17,9 @@ yarn-error.log
 dist/
 .DS_Store
 
+# 前端构建产物（jpc-web npm run build 输出到 jpc-server 资源目录）
+# jpc-server/src/main/resources/web/
+
 # IDE
 .idea/
 *.iml

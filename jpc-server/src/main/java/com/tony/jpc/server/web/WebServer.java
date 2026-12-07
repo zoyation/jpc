@@ -10,6 +10,7 @@ import com.tony.jpc.server.service.ConfigService;
 import com.tony.jpc.server.service.TrafficMonitorService;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
+import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.json.JsonArray;
@@ -21,6 +22,8 @@ import io.vertx.ext.web.handler.StaticHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -97,17 +100,38 @@ public class WebServer {
         // Body 处理（必须在路由之前）
         router.route().handler(BodyHandler.create());
 
-        // API 路由
+        // API 路由（统一前缀 /jpc/api，注册在静态资源之前，保证接口不会被静态处理截获）
         setupApiRoutes(router);
 
-        // 静态资源（前端页面）
-        router.route("/static/*").handler(StaticHandler.create("web"));
-
-        // 根路径重定向到首页
-        router.route("/").handler(ctx -> {
-            ctx.response().putHeader("Location", "/index.html");
-            ctx.response().setStatusCode(302).end();
+        // 前端页面与静态资源（classpath:web，由 jpc-web 的 vite 构建产出，见 jpc-web/vite.config.js）
+        StaticHandler staticHandler = StaticHandler.create("web");
+        byte[] webIndexHtml = loadWebIndexHtml();
+        router.route(JpcConstants.WEB_BASE_PATH + "/*").handler(ctx -> {
+            String path = ctx.request().path();
+            // /jpc（无尾斜杠）规范化到 /jpc/
+            if (JpcConstants.WEB_BASE_PATH.equals(path)) {
+                ctx.response().putHeader("Location", JpcConstants.WEB_BASE_PATH + "/").setStatusCode(302).end();
+                return;
+            }
+            // 带扩展名的请求（js/css/图片等）走静态资源；其余是前端路由（如 /jpc/dashboard），
+            // 前端用的是 history 路由，需要回退到 index.html
+            if (path.lastIndexOf('.') > path.lastIndexOf('/')) {
+                staticHandler.handle(ctx);
+                return;
+            }
+            if (webIndexHtml == null) {
+                ctx.response().setStatusCode(404)
+                        .end("web/index.html not found, 请先构建前端（jpc-web 下执行 npm run build）");
+                return;
+            }
+            ctx.response()
+                    .putHeader("content-type", JpcConstants.CONTENT_TYPE_HTML)
+                    .end(Buffer.buffer(webIndexHtml));
         });
+
+        // 根路径等统一跳转到配置页面 /jpc/
+        redirectToWebRoot(router, "/");
+        redirectToWebRoot(router, "/index.html");
 
         // 处理 404
         router.route().last().handler(ctx -> {
@@ -149,7 +173,7 @@ public class WebServer {
         // ==================== 配置相关 API ====================
 
         // 获取配置
-        router.get("/api/config").handler(ctx -> {
+        router.get(JpcConstants.API_BASE_PATH + "/config").handler(ctx -> {
             JsonObject response = new JsonObject(JsonUtil.toJson(configService.getConfig()));
             ctx.response()
                     .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
@@ -157,7 +181,7 @@ public class WebServer {
         });
 
         // 更新配置
-        router.post("/api/config").handler(ctx -> {
+        router.post(JpcConstants.API_BASE_PATH + "/config").handler(ctx -> {
             try {
                 JpcConfig newConfig = JsonUtil.fromJson(ctx.body().asString(), JpcConfig.class);
                 // TODO: 实现配置更新逻辑
@@ -172,7 +196,7 @@ public class WebServer {
         // ==================== 代理服务器管理 API ====================
 
         // 获取所有代理服务器
-        router.get("/api/proxy-servers").handler(ctx -> {
+        router.get(JpcConstants.API_BASE_PATH + "/proxy-servers").handler(ctx -> {
             List<ProxyServerConfig> servers = configService.getAllProxyServers();
             JsonObject response = new JsonObject();
             response.put("success", true);
@@ -183,7 +207,7 @@ public class WebServer {
         });
 
         // 添加代理服务器
-        router.post("/api/proxy-servers").handler(ctx -> {
+        router.post(JpcConstants.API_BASE_PATH + "/proxy-servers").handler(ctx -> {
             try {
                 String body = ctx.body().asString();
                 if (body == null || body.isEmpty()) {
@@ -210,7 +234,7 @@ public class WebServer {
         });
 
         // 更新代理服务器
-        router.put("/api/proxy-servers/:id").handler(ctx -> {
+        router.put(JpcConstants.API_BASE_PATH + "/proxy-servers/:id").handler(ctx -> {
             try {
                 String id = ctx.pathParam("id");
                 String body = ctx.body().asString();
@@ -237,7 +261,7 @@ public class WebServer {
         });
 
         // 删除代理服务器
-        router.delete("/api/proxy-servers/:id").handler(ctx -> {
+        router.delete(JpcConstants.API_BASE_PATH + "/proxy-servers/:id").handler(ctx -> {
             String id = ctx.pathParam("id");
             boolean deleted = configService.deleteProxyServer(id);
             JsonObject response = new JsonObject();
@@ -248,7 +272,7 @@ public class WebServer {
         });
 
         // 测试代理连接
-        router.post("/api/proxy-servers/test").handler(ctx -> {
+        router.post(JpcConstants.API_BASE_PATH + "/proxy-servers/test").handler(ctx -> {
             try {
                 String body = ctx.body().asString();
                 if (body == null || body.isEmpty()) {
@@ -290,7 +314,7 @@ public class WebServer {
         // ==================== 代理规则管理 API ====================
 
         // 获取所有规则
-        router.get("/api/rules").handler(ctx -> {
+        router.get(JpcConstants.API_BASE_PATH + "/rules").handler(ctx -> {
             List<ProxyRule> rules = configService.getAllRules();
             JsonObject response = new JsonObject();
             response.put("success", true);
@@ -301,7 +325,7 @@ public class WebServer {
         });
 
         // 添加规则
-        router.post("/api/rules").handler(ctx -> {
+        router.post(JpcConstants.API_BASE_PATH + "/rules").handler(ctx -> {
             try {
                 String body = ctx.body().asString();
                 if (body == null || body.isEmpty()) {
@@ -329,7 +353,7 @@ public class WebServer {
         });
 
         // 更新规则
-        router.put("/api/rules/:id").handler(ctx -> {
+        router.put(JpcConstants.API_BASE_PATH + "/rules/:id").handler(ctx -> {
             try {
                 String id = ctx.pathParam("id");
                 String body = ctx.body().asString();
@@ -359,7 +383,7 @@ public class WebServer {
         });
 
         // 删除规则
-        router.delete("/api/rules/:id").handler(ctx -> {
+        router.delete(JpcConstants.API_BASE_PATH + "/rules/:id").handler(ctx -> {
             String id = ctx.pathParam("id");
             boolean deleted = configService.deleteRule(id);
             if (deleted) {
@@ -375,7 +399,7 @@ public class WebServer {
         // ==================== 进程查询 API ====================
 
         // 按进程名查找运行中进程的完整路径（规则编辑时自动填充应用路径）
-        router.get("/api/processes/path").handler(ctx -> {
+        router.get(JpcConstants.API_BASE_PATH + "/processes/path").handler(ctx -> {
             String name = ctx.request().getParam("name");
             // 进程名不会进入命令行，这里只做基本合法性检查
             if (name == null || !name.matches("[^\\\\/:*?\"<>|\\p{Cntrl}]{1,260}")) {
@@ -407,7 +431,7 @@ public class WebServer {
         // ==================== 流量监控 API ====================
 
         // 获取流量统计
-        router.get("/api/traffic/stats").handler(ctx -> {
+        router.get(JpcConstants.API_BASE_PATH + "/traffic/stats").handler(ctx -> {
             Map<String, Object> stats = new HashMap<>();
             stats.put("total", JsonUtil.toJson(trafficMonitorService.getTotalTrafficStats()));
             stats.put("apps", JsonUtil.toJson(trafficMonitorService.getAllTrafficStats()));
@@ -421,7 +445,7 @@ public class WebServer {
         });
 
         // 清除指定应用的流量统计
-        router.post("/api/traffic/clear/:appName").handler(ctx -> {
+        router.post(JpcConstants.API_BASE_PATH + "/traffic/clear/:appName").handler(ctx -> {
             trafficMonitorService.clearAppTrafficStats(ctx.pathParam("appName"));
             JsonObject response = new JsonObject();
             response.put("success", true);
@@ -431,7 +455,7 @@ public class WebServer {
         });
 
         // 清除所有流量统计
-        router.post("/api/traffic/clear").handler(ctx -> {
+        router.post(JpcConstants.API_BASE_PATH + "/traffic/clear").handler(ctx -> {
             trafficMonitorService.clearAllTrafficStats();
             JsonObject response = new JsonObject();
             response.put("success", true);
@@ -441,7 +465,7 @@ public class WebServer {
         });
 
         // 健康检查
-        router.get("/api/health").handler(ctx -> {
+        router.get(JpcConstants.API_BASE_PATH + "/health").handler(ctx -> {
             JsonObject response = new JsonObject();
             response.put("success", true);
             response.put("status", "UP");
@@ -459,6 +483,30 @@ public class WebServer {
                 .put("success", false)
                 .put("message", message == null ? "" : message)
                 .encode();
+    }
+
+    /**
+     * 把指定路径 302 到 /jpc/
+     */
+    private static void redirectToWebRoot(Router router, String fromPath) {
+        router.route(fromPath).handler(ctx -> {
+            ctx.response()
+                    .putHeader("Location", JpcConstants.WEB_BASE_PATH + "/")
+                    .setStatusCode(302)
+                    .end();
+        });
+    }
+
+    /**
+     * 读取前端入口页（classpath:web/index.html）。未构建前端时返回 null。
+     */
+    private static byte[] loadWebIndexHtml() {
+        try (InputStream in = WebServer.class.getResourceAsStream("/web/index.html")) {
+            return in == null ? null : in.readAllBytes();
+        } catch (IOException e) {
+            logger.warn("读取前端入口页失败", e);
+            return null;
+        }
     }
 
     /**
