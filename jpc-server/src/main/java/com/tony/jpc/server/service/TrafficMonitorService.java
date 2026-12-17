@@ -1,10 +1,13 @@
 package com.tony.jpc.server.service;
 
+import com.tony.jpc.common.model.ConnectionInfo;
 import com.tony.jpc.common.model.TrafficStats;
+import com.tony.jpc.core.handler.ConnectionTracker;
 import com.tony.jpc.core.handler.TrafficRecorder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -59,11 +62,39 @@ public class TrafficMonitorService {
         TrafficRecorder.clearAll();
         logger.info("已清除所有流量统计");
     }
-    
+
     /**
-     * 实时监控数据（用于 WebSocket 推送）
+     * 实时监控数据（保留兼容）
      */
     public TrafficStats getRealtimeStats() {
         return getTotalTrafficStats();
+    }
+
+    // ==================== 实时连接监控 ====================
+
+    /** 实时连接统计：总连接、活跃、失败、已关闭 */
+    public Map<String, Object> getConnectionStats() {
+        return ConnectionTracker.getStats();
+    }
+
+    /** 当前活跃连接 */
+    public List<ConnectionInfo> getActiveConnections() {
+        return ConnectionTracker.getActiveConnections();
+    }
+
+    /** 最近结束的连接 */
+    public List<ConnectionInfo> getRecentConnections() {
+        return ConnectionTracker.getRecentConnections();
+    }
+
+    /** 连接日志 */
+    public List<String> getConnectionLogs() {
+        return ConnectionTracker.getLogs();
+    }
+
+    /** 清空所有连接信息与日志 */
+    public void clearConnections() {
+        ConnectionTracker.clear();
+        logger.info("已清除所有连接信息与日志");
     }
 }

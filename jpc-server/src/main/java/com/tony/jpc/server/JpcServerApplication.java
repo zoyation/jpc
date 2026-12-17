@@ -104,7 +104,7 @@ public class JpcServerApplication {
     private void loadConfig() {
         try {
             this.config = JsonUtil.loadConfig(configDir);
-            logger.info("配置加载成功：webPort={}", config.getWebPort());
+            logger.info("配置加载成功：web地址=http://127.0.0.1:{}", config.getWebPort());
         } catch (Exception e) {
             logger.warn("配置加载失败，使用默认配置", e);
             this.config = JpcConfig.builder().build();

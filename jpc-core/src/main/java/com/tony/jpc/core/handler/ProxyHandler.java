@@ -1,5 +1,6 @@
 package com.tony.jpc.core.handler;
 
+import com.tony.jpc.common.model.ConnectionInfo;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
@@ -16,11 +17,13 @@ public class ProxyHandler extends ChannelInboundHandlerAdapter {
     private final String remoteHost;
     private final int remotePort;
     private final String appName;
-    
-    public ProxyHandler(String remoteHost, int remotePort, String appName) {
+    private final ConnectionInfo connection;
+
+    public ProxyHandler(String remoteHost, int remotePort, String appName, ConnectionInfo connection) {
         this.remoteHost = remoteHost;
         this.remotePort = remotePort;
         this.appName = appName;
+        this.connection = connection;
     }
     
     @Override
@@ -28,7 +31,11 @@ public class ProxyHandler extends ChannelInboundHandlerAdapter {
         if (msg instanceof ByteBuf) {
             ByteBuf buf = (ByteBuf) msg;
             // 记录下载流量（代理服务器返回的响应数据）
-            TrafficRecorder.recordTraffic(appName, 0, buf.readableBytes());
+            int bytes = buf.readableBytes();
+            TrafficRecorder.recordTraffic(appName, 0, bytes);
+            if (connection != null) {
+                connection.addReceived(bytes);
+            }
             
             logger.debug("收到来自 {}:{} 的数据，大小：{} bytes", 
                 remoteHost, remotePort, buf.readableBytes());

@@ -444,6 +444,24 @@ public class WebServer {
                     .end(response.encodePrettily());
         });
 
+        // 实时连接监控聚合接口：统计 + 应用流量 + 活跃/历史连接 + 连接日志
+        router.get(JpcConstants.API_BASE_PATH + "/traffic/realtime").handler(ctx -> {
+            JsonObject data = new JsonObject();
+            data.put("stats", new JsonObject(JsonUtil.toJson(trafficMonitorService.getTotalTrafficStats())));
+            data.put("apps", new JsonArray(JsonUtil.toJson(trafficMonitorService.getAllTrafficStats().values())));
+            data.put("connectionStats", new JsonObject(JsonUtil.toJson(trafficMonitorService.getConnectionStats())));
+            data.put("connections", new JsonArray(JsonUtil.toJson(trafficMonitorService.getActiveConnections())));
+            data.put("recentConnections", new JsonArray(JsonUtil.toJson(trafficMonitorService.getRecentConnections())));
+            data.put("logs", new JsonArray(JsonUtil.toJson(trafficMonitorService.getConnectionLogs())));
+
+            JsonObject response = new JsonObject();
+            response.put("success", true);
+            response.put("data", data);
+            ctx.response()
+                    .putHeader("content-type", JpcConstants.CONTENT_TYPE_JSON)
+                    .end(response.encodePrettily());
+        });
+
         // 清除指定应用的流量统计
         router.post(JpcConstants.API_BASE_PATH + "/traffic/clear/:appName").handler(ctx -> {
             trafficMonitorService.clearAppTrafficStats(ctx.pathParam("appName"));
@@ -457,6 +475,7 @@ public class WebServer {
         // 清除所有流量统计
         router.post(JpcConstants.API_BASE_PATH + "/traffic/clear").handler(ctx -> {
             trafficMonitorService.clearAllTrafficStats();
+            trafficMonitorService.clearConnections();
             JsonObject response = new JsonObject();
             response.put("success", true);
             ctx.response()

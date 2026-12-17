@@ -109,3 +109,11 @@ export function clearTrafficStats(appName) {
     method: 'post'
   })
 }
+
+// 实时监控聚合数据：统计、应用流量、活跃/历史连接、连接日志
+export function getRealtimeTraffic() {
+  return request({
+    url: '/traffic/realtime',
+    method: 'get'
+  })
+}

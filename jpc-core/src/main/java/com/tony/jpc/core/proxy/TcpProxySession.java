@@ -1,5 +1,9 @@
 package com.tony.jpc.core.proxy;
 
+import com.tony.jpc.common.model.ConnectionInfo;
+import com.tony.jpc.common.model.ProxyRule;
+import com.tony.jpc.common.model.ProxyServerConfig;
+import com.tony.jpc.core.handler.ConnectionTracker;
 import com.tony.jpc.core.handler.ProxyHandler;
 import com.tony.jpc.core.handler.TrafficRecorder;
 import io.netty.buffer.ByteBuf;
@@ -51,6 +55,7 @@ public class TcpProxySession {
     private final int targetPort;
     private final String appName;
     private final Runnable closeCallback;         // 会话结束回调（用于从会话表中移除）
+    private final ConnectionInfo connection;      // 实时连接追踪信息
 
     /** 注入回客户端时使用的网卡索引（取自该连接 SYN 包的出站网卡；WinDivert 要求入站注入必须有效） */
     private final int inboundIfIdx;
@@ -87,7 +92,8 @@ public class TcpProxySession {
                            InetSocketAddress clientAddr, InetSocketAddress targetAddr,
                            String targetHost, int targetPort, String appName,
                            Runnable closeCallback, long clientIsNextSeq,
-                           int inboundIfIdx, int inboundSubIfIdx) {
+                           int inboundIfIdx, int inboundSubIfIdx,
+                           ProxyRule matchedRule, ProxyServerConfig proxyServer) {
         this.proxyClient = proxyClient;
         this.injector = injector;
         this.clientAddr = clientAddr;
@@ -105,6 +111,14 @@ public class TcpProxySession {
         // 活跃连接数在 close() 中递减（close 保证只执行一次）
         TrafficRecorder.recordRequest(appName);
         TrafficRecorder.incrementConnections(appName);
+
+        // 登记实时连接：状态 CONNECTING，代理握手成功后转 ACTIVE
+        this.connection = ConnectionTracker.open(
+                appName,
+                targetHost + ":" + targetPort,
+                ruleLabel(matchedRule),
+                proxyServer == null ? null : proxyServer.getHost() + ":" + proxyServer.getPort(),
+                proxyServer == null ? null : proxyServer.getProtocol());
 
         HANDSHAKE_WATCHDOG.schedule(this::onClientHandshakeTimeout,
                 CLIENT_HANDSHAKE_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
@@ -128,8 +142,11 @@ public class TcpProxySession {
         }
         this.channel = ch;
 
+        // 代理握手完成，连接已建立
+        ConnectionTracker.markActive(connection.getId());
+
         // 记录下载流量的处理器，先于响应注入处理器
-        ch.pipeline().addLast(new ProxyHandler(targetHost, targetPort, appName));
+        ch.pipeline().addLast(new ProxyHandler(targetHost, targetPort, appName, connection));
         ch.pipeline().addLast(new ProxyDataForwarder(this));
 
         synchronized (lock) {
@@ -140,6 +157,8 @@ public class TcpProxySession {
 
     private void onConnectFailed(Throwable ex) {
         logger.error("TCP 代理连接失败: {} -> {}:{}", clientAddr, targetHost, targetPort, ex);
+        String reason = ex == null ? "未知原因" : (ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName());
+        ConnectionTracker.markFailed(connection.getId(), reason);
         // 向客户端注入 RST，告知连接不可用
         injectToClient(serverNextSeq, clientNextSeq, PacketInjector.TCP_RST | PacketInjector.TCP_ACK, new byte[0]);
         close();
@@ -162,6 +181,7 @@ public class TcpProxySession {
         }
         logger.warn("客户端在 {} ms 内未完成握手，关闭代理会话: {} -> {}:{}",
                 CLIENT_HANDSHAKE_TIMEOUT_MILLIS, clientAddr, targetHost, targetPort);
+        ConnectionTracker.markFailed(connection.getId(), "客户端握手超时");
         injectToClient(serverNextSeq, clientNextSeq, PacketInjector.TCP_RST | PacketInjector.TCP_ACK, new byte[0]);
         close();
     }
@@ -270,6 +290,7 @@ public class TcpProxySession {
 
     private void sendToProxyLocked(byte[] payload) {
         TrafficRecorder.recordTraffic(appName, payload.length, 0);
+        ConnectionTracker.addSent(connection.getId(), payload.length);
         if (channelReady && channel != null && channel.isActive()) {
             writeToChannel(payload);
         } else {
@@ -312,9 +333,32 @@ public class TcpProxySession {
             ch.close();
         }
         TrafficRecorder.decrementConnections(appName);
+        ConnectionTracker.close(connection.getId());
         if (closeCallback != null) {
             closeCallback.run();
         }
+    }
+
+    /** 代理规则的可读标签：优先描述，其次应用名与目标地址 */
+    private static String ruleLabel(ProxyRule rule) {
+        if (rule == null) {
+            return "未匹配";
+        }
+        if (rule.getDescription() != null && !rule.getDescription().trim().isEmpty()) {
+            return rule.getDescription().trim();
+        }
+        String app = rule.getAppName() == null ? "" : rule.getAppName().trim();
+        String targets = rule.getTargetHosts() == null ? "" : rule.getTargetHosts().trim();
+        if (!app.isEmpty() && !targets.isEmpty()) {
+            return app + " -> " + targets;
+        }
+        if (!app.isEmpty()) {
+            return app;
+        }
+        if (!targets.isEmpty()) {
+            return targets;
+        }
+        return "规则#" + (rule.getId() == null ? "-" : rule.getId());
     }
 
     public boolean isClosed() {

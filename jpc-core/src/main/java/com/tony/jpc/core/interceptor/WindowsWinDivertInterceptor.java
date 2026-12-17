@@ -175,6 +175,16 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
     private static final int DIRECT_CONNECTION_CACHE_MAX_SIZE = 10000;
 
     /**
+     * 已输出"规则命中"日志的连接去重集合。
+     * TCP 靠会话短路天然只命中一次，但 UDP 无连接、每个包都会走规则匹配，
+     * 这里保证同一连接只输出一条 INFO 日志，避免按包刷屏。
+     */
+    private final Map<Long, Boolean> ruleHitLogged = new ConcurrentHashMap<>();
+
+    /** 规则命中日志去重集合最大大小 */
+    private static final int RULE_HIT_LOGGED_MAX_SIZE = 10000;
+
+    /**
      * 拦截线程
      */
     private Thread interceptThread;
@@ -272,6 +282,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
     public void clearRuleMatchCache() {
         ruleMatchCache.clear();
         directConnectionCache.clear();  // 规则变更，直连决策缓存一并失效
+        ruleHitLogged.clear();          // 规则变更后允许重新输出命中日志
         logger.info("规则匹配缓存已清空");
     }
 
@@ -628,8 +639,6 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             // 常见不需要代理的端口快速判断
             // 本地回环、局域网通信等可以直接转发
             if (isBypassPort(dstPort)) {
-                logger.debug("快速路径放行(系统端口 {})：{}:{}",
-                        dstPort, extractDstIp(packet), dstPort);
                 return true;
             }
 
@@ -641,8 +650,6 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             int srcPort = packet.getShort(ipHeaderLength) & 0xFFFF;
             if (Boolean.TRUE.equals(directConnectionCache.get(
                     buildDirectKey(dstIpBytes, srcPort, dstPort)))) {
-                logger.debug("快速路径放行(直连缓存)：{}:{} srcPort={}",
-                        extractDstIp(packet), dstPort, srcPort);
                 return true;
             }
 
@@ -704,7 +711,8 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
                 if (existingSession != null) {
                     handleTcpProxy(packetInfo, existingSession.getProxyClient(),
                             existingSession.getTargetHost(), existingSession.getTargetPort(),
-                            packet, length, existingSession.getAppName(), address);
+                            packet, length, existingSession.getAppName(), address,
+                            null, null);
                     return;
                 }
             }
@@ -721,7 +729,8 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
                         packetInfo.dstIp.getPort(), packetInfo.dstIp);
             }
 
-            logger.debug("拦截到{}数据包：进程ID={}, 应用={}, 路径={}, URL={}",
+            // 高频逐包诊断日志降到 TRACE，默认不输出；日常只保留规则命中的访问日志
+            logger.trace("拦截到{}数据包：进程ID={}, 应用={}, 路径={}, URL={}",
                     packetInfo.protocol, processId, appName, appPath, packetInfo.url);
             int dstPort = packetInfo.dstIp.getPort();
             String urlPart = packetInfo.url != null ? packetInfo.url : "";
@@ -744,8 +753,10 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
                 ProxyServerConfig proxyServer = findProxyServer(matchedRule);
 
                 if (proxyServer != null && proxyServer.getEnabled()) {
+                    // 规则匹配成功且确定走代理：输出访问日志（同一连接只输出一次）
+                    logRuleHit(connKey, appName, dstHost, dstPort, matchedRule, proxyServer);
                     // 通过代理服务器转发（支持TCP和UDP）
-                    forwardViaProxy(packetInfo, proxyServer, address, packet, length, appName);
+                    forwardViaProxy(packetInfo, proxyServer, address, packet, length, appName, matchedRule);
                     return;
                 }
             }
@@ -759,6 +770,26 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             // 出错时仍然转发数据包，避免断网
             sendPacket(packet, address, length);
         }
+    }
+
+    /**
+     * 输出"规则匹配成功"的访问日志。
+     * 同一连接只输出一次（UDP 无连接，按包去重），直连流量不会进入这里。
+     */
+    private void logRuleHit(long connKey, String appName, String dstHost, int dstPort,
+                            ProxyRule rule, ProxyServerConfig proxyServer) {
+        if (ruleHitLogged.putIfAbsent(connKey, Boolean.TRUE) != null) {
+            return;
+        }
+        if (ruleHitLogged.size() > RULE_HIT_LOGGED_MAX_SIZE) {
+            ruleHitLogged.clear();
+        }
+        String ruleDesc = (rule.getDescription() != null && !rule.getDescription().trim().isEmpty())
+                ? rule.getDescription().trim()
+                : rule.getAppName();
+        logger.info("规则匹配成功：{} -> {}:{} 命中规则[{}] 通过 {} 代理 {}:{}",
+                appName, dstHost, dstPort, ruleDesc,
+                proxyServer.getProtocol(), proxyServer.getHost(), proxyServer.getPort());
     }
 
     /**
@@ -995,7 +1026,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
      */
     private void forwardViaProxy(PacketInfo packetInfo, ProxyServerConfig proxyServer,
                                  WinDivertLibrary.WINDIVERT_ADDRESS address,
-                                 ByteBuffer packet, int length, String appName) {
+                                 ByteBuffer packet, int length, String appName, ProxyRule matchedRule) {
         String targetHost = packetInfo.dstIp.getHostString();
         int targetPort = packetInfo.dstIp.getPort();
         String protocol = packetInfo.protocol;
@@ -1013,7 +1044,8 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
 
             if ("TCP".equals(protocol)) {
                 // TCP 代理：建立连接并转发数据
-                handleTcpProxy(packetInfo, proxyClient, targetHost, targetPort, packet, length, appName, address);
+                handleTcpProxy(packetInfo, proxyClient, targetHost, targetPort, packet, length, appName,
+                        address, matchedRule, proxyServer);
             } else if ("UDP".equals(protocol)) {
                 // UDP 代理：无连接，直接转发数据报
                 handleUdpProxy(packetInfo, proxyClient, targetHost, targetPort, packet, length);
@@ -1032,7 +1064,8 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
     private void handleTcpProxy(PacketInfo packetInfo, ProxyClient proxyClient,
                                 String targetHost, int targetPort,
                                 ByteBuffer packet, int length, String appName,
-                                WinDivertLibrary.WINDIVERT_ADDRESS address) {
+                                WinDivertLibrary.WINDIVERT_ADDRESS address,
+                                ProxyRule matchedRule, ProxyServerConfig proxyServer) {
         long sessionKey = buildDirectKey(packetInfo.dstIp.getAddress().getAddress(),
                 packetInfo.srcIp.getPort(), packetInfo.dstIp.getPort());
         TcpProxySession session = tcpSessions.get(sessionKey);
@@ -1067,7 +1100,8 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
                         packetInfo.srcIp, packetInfo.dstIp,
                         targetHost, targetPort, appName,
                         () -> tcpSessions.remove(sessionKey),
-                        clientIsNextSeq, inboundIfIdx, address.getSubIfIdx());
+                        clientIsNextSeq, inboundIfIdx, address.getSubIfIdx(),
+                        matchedRule, proxyServer);
                 tcpSessions.put(sessionKey, session);
                 if (session.isClosed()) {
                     // 代理建连在 put 之前就已失败：会话已关闭并回过 RST，不能再留在表中
@@ -1309,7 +1343,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
             logger.error("无效的数据包长度: {}", length);
             return;
         }
-        // 提取目标 IP 用于日志定位（成功日志为 debug 级别，避免刷屏）
+        // 提取目标 IP 用于失败日志定位；成功转发不再逐包输出，避免刷屏
         String dstIp = extractDstIp(packet);
 
         boolean success = instance.WinDivertSend(
@@ -1331,7 +1365,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
                         Pointer.nativeValue(winDivertHandle));
             }
         } else {
-            // 验证发送长度
+            // 仅在发送长度异常时告警；正常转发不输出日志（直连流量巨大，避免刷屏）
             if (sendLenHolder[0] != length) {
                 logger.warn("WinDivertSend 发送长度不匹配 - 期望: {}, 实际: {}, 差值: {}, 目标IP: {}",
                         length, sendLenHolder[0], length - sendLenHolder[0], dstIp);
@@ -1340,8 +1374,6 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
                 if (sendLenHolder[0] < length) {
                     logger.error("数据包可能被截断！这可能导致网络连接问题");
                 }
-            } else {
-                logger.info("WinDivertSend 成功 - 发送长度: {}, 目标IP: {}", sendLenHolder[0], dstIp);
             }
         }
     }
