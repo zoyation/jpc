@@ -107,23 +107,6 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
     /** IP 协议号：UDP */
     private static final int PROTOCOL_UDP = 17;
 
-    /**
-     * 系统服务端口，直接放行不代理：DNS, DHCP, NTP, NetBIOS, SSDP, mDNS, LLMNR
-     */
-    private static final int[] BYPASS_DST_PORTS = {53, 67, 68, 123, 137, 138, 139, 445, 1900, 5353, 5355};
-
-    /**
-     * 是否是需要直接放行的系统服务端口
-     */
-    private static boolean isBypassPort(int port) {
-        for (int bypassPort : BYPASS_DST_PORTS) {
-            if (bypassPort == port) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     /** Win32 错误码：ERROR_IO_PENDING（异步 I/O 进行中） */
     private static final int ERROR_IO_PENDING = 997;
 
@@ -638,7 +621,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
 
             // 常见不需要代理的端口快速判断
             // 本地回环、局域网通信等可以直接转发
-            if (isBypassPort(dstPort)) {
+            if (ProxyRuleSelector.isBypassPort(dstPort)) {
                 return true;
             }
 
@@ -694,7 +677,8 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
 
             // 发往代理服务器自身的流量（ProxyClient 预连接池/握手连接）必须直连放行，
             // 否则会被再次 MITM，造成对代理的连接递归拦截而失败
-            if (isProxyServerAddress(packetInfo.dstIp.getHostString(), packetInfo.dstIp.getPort())) {
+            if (ProxyRuleSelector.isProxyServerAddress(packetInfo.dstIp.getHostString(),
+                    packetInfo.dstIp.getPort(), proxyServers)) {
                 cacheDirectConnection(connKey);
                 sendPacket(packet, address, length);
                 return;
@@ -750,7 +734,7 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
 
             if (matchedRule != null && matchedRule.getEnabled() && !JpcConstants.PROXY_DIRECT.equals(matchedRule.getProtocol())) {
                 // 需要代理
-                ProxyServerConfig proxyServer = findProxyServer(matchedRule);
+                ProxyServerConfig proxyServer = ProxyRuleSelector.findProxyServer(matchedRule, proxyServers);
 
                 if (proxyServer != null && proxyServer.getEnabled()) {
                     // 规则匹配成功且确定走代理：输出访问日志（同一连接只输出一次）
@@ -1482,64 +1466,6 @@ public class WindowsWinDivertInterceptor implements NetworkInterceptor {
         processInfoCache.clear();
         directConnectionCache.clear();
         logger.info("已清理所有缓存");
-    }
-
-    /**
-     * 查找规则对应的代理服务器配置
-     * 优先使用 proxyServerIndex（当前 UI 的配置方式），其次兼容旧的 proxyServerId（host:port），
-     * 均无效时回退到第一个启用的代理服务器
-     */
-    private ProxyServerConfig findProxyServer(ProxyRule rule) {
-        if (proxyServers == null || proxyServers.isEmpty()) {
-            return null;
-        }
-
-        if (rule.getProxyServerIndex() != null && rule.getProxyServerIndex() >= 0
-                && rule.getProxyServerIndex() < proxyServers.size()) {
-            ProxyServerConfig server = proxyServers.get(rule.getProxyServerIndex());
-            if (server != null && server.getEnabled()) {
-                return server;
-            }
-        }
-
-        String proxyServerId = rule.getProxyServerId();
-        if (proxyServerId != null && !proxyServerId.isEmpty()) {
-            for (ProxyServerConfig server : proxyServers) {
-                String id = server.getHost() + ":" + server.getPort();
-                if (id.equals(proxyServerId)) {
-                    return server;
-                }
-            }
-        }
-
-        for (ProxyServerConfig server : proxyServers) {
-            if (server.getEnabled() && server.isValid()) {
-                return server;
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * 判断目标是否为代理服务器自身。
-     * ProxyClient 到代理服务器的连接同样会被 WinDivert 捕获，必须直连放行，
-     * 否则会被再次拦截形成递归代理；注意代理服务器 host 配置为域名时只能按字符串比较。
-     */
-    private boolean isProxyServerAddress(String dstHost, int dstPort) {
-        if (proxyServers == null || proxyServers.isEmpty() || dstHost == null) {
-            return false;
-        }
-        for (ProxyServerConfig server : proxyServers) {
-            if (!server.getEnabled()) {
-                continue;
-            }
-            if (server.getPort() == dstPort && server.getHost() != null
-                    && server.getHost().equalsIgnoreCase(dstHost)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /**

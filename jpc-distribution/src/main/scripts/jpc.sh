@@ -28,6 +28,8 @@ JVM_OPTS="-Xms512m -Xmx2048m"
 JVM_OPTS="$JVM_OPTS -XX:+UseG1GC"
 JVM_OPTS="$JVM_OPTS -Dfile.encoding=UTF-8"
 JVM_OPTS="$JVM_OPTS -Dlogback.configurationFile=$BASE_DIR/conf/logback.xml"
+# 透明代理需反射获取 Netty Channel 的文件描述符（SO_ORIGINAL_DST / getsockname）
+JVM_OPTS="$JVM_OPTS --add-opens java.base/sun.nio.ch=ALL-UNNAMED --add-opens java.base/java.io=ALL-UNNAMED"
 
 # 应用参数
 APP_OPTS="-Dconfig.dir=$BASE_DIR/conf -Dlog.dir=$BASE_DIR/log"

@@ -116,7 +116,7 @@ public class TcpProxySession {
         this.connection = ConnectionTracker.open(
                 appName,
                 targetHost + ":" + targetPort,
-                ruleLabel(matchedRule),
+                com.tony.jpc.core.interceptor.ProxyRuleSelector.ruleLabel(matchedRule),
                 proxyServer == null ? null : proxyServer.getHost() + ":" + proxyServer.getPort(),
                 proxyServer == null ? null : proxyServer.getProtocol());
 
@@ -337,28 +337,6 @@ public class TcpProxySession {
         if (closeCallback != null) {
             closeCallback.run();
         }
-    }
-
-    /** 代理规则的可读标签：优先描述，其次应用名与目标地址 */
-    private static String ruleLabel(ProxyRule rule) {
-        if (rule == null) {
-            return "未匹配";
-        }
-        if (rule.getDescription() != null && !rule.getDescription().trim().isEmpty()) {
-            return rule.getDescription().trim();
-        }
-        String app = rule.getAppName() == null ? "" : rule.getAppName().trim();
-        String targets = rule.getTargetHosts() == null ? "" : rule.getTargetHosts().trim();
-        if (!app.isEmpty() && !targets.isEmpty()) {
-            return app + " -> " + targets;
-        }
-        if (!app.isEmpty()) {
-            return app;
-        }
-        if (!targets.isEmpty()) {
-            return targets;
-        }
-        return "规则#" + (rule.getId() == null ? "-" : rule.getId());
     }
 
     public boolean isClosed() {

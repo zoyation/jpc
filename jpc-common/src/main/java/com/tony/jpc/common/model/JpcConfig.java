@@ -21,7 +21,11 @@ public class JpcConfig {
     /** Web 管理界面端口 */
     @Builder.Default
     private Integer webPort = JpcConstants.DEFAULT_WEB_PORT;
-    
+
+    /** 本地透明代理监听端口（Linux/macOS 防火墙重定向目标） */
+    @Builder.Default
+    private Integer proxyPort = JpcConstants.DEFAULT_PROXY_PORT;
+
     /** 代理服务器列表 */
     @Builder.Default
     private List<ProxyServerConfig> proxyServers = new ArrayList<>();

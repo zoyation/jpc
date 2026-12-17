@@ -41,7 +41,7 @@ public class NetworkInterceptorManager {
      * @param rules 代理规则列表
      * @param proxyServers 代理服务器配置列表
      */
-    public void start(List<ProxyRule> rules, List<ProxyServerConfig> proxyServers) {
+    public void start(List<ProxyRule> rules, List<ProxyServerConfig> proxyServers, int proxyPort) {
         if (started) {
             logger.warn("拦截器已经启动");
             return;
@@ -66,10 +66,10 @@ public class NetworkInterceptorManager {
                 activeInterceptor = new WindowsWinDivertInterceptor(rules, proxyServers);
             } else if (osType.contains("linux")) {
                 logger.info("检测到 Linux 系统，使用 Netfilter 拦截器");
-                activeInterceptor = new LinuxNetfilterInterceptor(rules, proxyServers);
+                activeInterceptor = new LinuxNetfilterInterceptor(rules, proxyServers, proxyPort);
             } else if (osType.contains("mac")) {
                 logger.info("检测到 macOS 系统，使用 PF 拦截器");
-                activeInterceptor = new MacPFInterceptor(rules, proxyServers);
+                activeInterceptor = new MacPFInterceptor(rules, proxyServers, proxyPort);
             } else {
                 throw new UnsupportedOperationException("不支持的操作系统：" + osType);
             }

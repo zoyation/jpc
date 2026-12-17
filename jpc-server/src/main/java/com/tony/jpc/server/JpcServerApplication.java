@@ -157,7 +157,9 @@ public class JpcServerApplication {
         Thread interceptorThread = new Thread(() -> {
             try {
                 // 传入规则和代理服务器配置
-                interceptorManager.start(rules, config.getProxyServers());
+                int proxyPort = config.getProxyPort() != null
+                        ? config.getProxyPort() : com.tony.jpc.common.constant.JpcConstants.DEFAULT_PROXY_PORT;
+                interceptorManager.start(rules, config.getProxyServers(), proxyPort);
             } catch (Exception e) {
                 logger.error("启动网络拦截器失败", e);
             }
