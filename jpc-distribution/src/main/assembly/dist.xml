@@ -32,7 +32,7 @@
         
         <!-- 文档 -->
         <fileSet>
-            <directory>${project.basedir}/../..</directory>
+            <directory>${project.basedir}/..</directory>
             <outputDirectory>docs</outputDirectory>
             <includes>
                 <include>README.md</include>

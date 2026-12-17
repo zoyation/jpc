@@ -1,6 +1,7 @@
 package com.tony.jpc.common.util;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.tony.jpc.common.constant.JpcConstants;
@@ -26,6 +27,8 @@ public class JsonUtil {
     static {
         // 配置 ObjectMapper
         objectMapper.enable(SerializationFeature.INDENT_OUTPUT);
+        // 忽略未知字段：配置文件新增/删减字段时不会导致反序列化失败，保证向后兼容
+        objectMapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
     }
     
     /**

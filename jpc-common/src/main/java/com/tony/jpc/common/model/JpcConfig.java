@@ -26,6 +26,10 @@ public class JpcConfig {
     @Builder.Default
     private Integer proxyPort = JpcConstants.DEFAULT_PROXY_PORT;
 
+    /** 是否启用系统代理（预留配置项） */
+    @Builder.Default
+    private Boolean enableSystemProxy = false;
+
     /** 代理服务器列表 */
     @Builder.Default
     private List<ProxyServerConfig> proxyServers = new ArrayList<>();

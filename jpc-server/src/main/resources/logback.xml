@@ -2,6 +2,8 @@
 <configuration>
     <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
         <encoder>
+            <!-- 控制台固定输出 UTF-8，配合启动脚本的 chcp 65001 避免 Windows 中文乱码 -->
+            <charset>UTF-8</charset>
             <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n</pattern>
         </encoder>
     </appender>
@@ -13,6 +15,8 @@
             <maxHistory>30</maxHistory>
         </rollingPolicy>
         <encoder>
+            <!-- 日志文件统一 UTF-8，便于跨平台查看 -->
+            <charset>UTF-8</charset>
             <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n</pattern>
         </encoder>
     </appender>

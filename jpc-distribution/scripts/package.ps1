@@ -1,4 +1,4 @@
-# JPC Windows 打包脚本：jlink 裁剪运行时 + jpackage 生成自带 JRE 的 exe
+﻿# JPC Windows 打包脚本：jlink 裁剪运行时 + jpackage 生成自带 JRE 的 exe
 #
 # 用法（在仓库任意位置执行，脚本会自行定位项目根目录）：
 #   powershell -ExecutionPolicy Bypass -File jpc-distribution\scripts\package.ps1
@@ -25,8 +25,8 @@ $AppName    = 'JPC'
 $AppVersion = '1.0.0'
 $MainClass  = 'com.tony.jpc.server.JpcServerApplication'
 
-# 脚本目录 -> jpc-distribution -> 仓库根
-$DistDir   = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+# 脚本目录(scripts) -> jpc-distribution -> 仓库根(jpc)
+$DistDir    = Split-Path -Parent $PSScriptRoot
 $ProjectDir = Split-Path -Parent $DistDir
 $InputDir  = Join-Path $DistDir 'target\jpackage-input'
 $RuntimeDir = Join-Path $DistDir 'target\runtime'
@@ -46,7 +46,8 @@ foreach ($tool in @($Java, $Jlink, $Jpackage)) {
 Write-Host '==> Maven 构建...'
 Push-Location $ProjectDir
 try {
-    mvn -q -pl jpc-distribution -am package -DskipTests
+    # 用引号包裹含点号的参数，避免 Windows PowerShell 5.1 将 -Dskip.frontend=true 拆成两个参数
+    mvn -q "-pl" "jpc-distribution" "-am" "package" "-DskipTests" "-Dskip.frontend=true"
     if ($LASTEXITCODE -ne 0) { throw "Maven 构建失败（exit=$LASTEXITCODE）" }
 } finally {
     Pop-Location
@@ -118,6 +119,25 @@ Copy-Item -Recurse -Force (Join-Path $DistDir 'src\main\resources\*') $ConfDir
 New-Item -ItemType Directory -Force -Path (Join-Path $AppDir 'log') | Out-Null
 Copy-Item -Force (Join-Path $DistDir 'src\main\scripts\jpc-admin.bat') $AppDir
 
+# ---- 4b. 生成自带 JRE 的便携分发包（bin/conf/lib/jre/docs）----
+# jlink 产物与操作系统绑定，此处生成的是 Windows 运行时。
+Write-Host '==> 生成自带 JRE 的便携包...'
+$PortableParent = Join-Path $DestDir 'portable'
+$PortableName = "jpc-$AppVersion"
+$PortableDir = Join-Path $PortableParent $PortableName
+if (Test-Path $PortableParent) { Remove-Item -Recurse -Force $PortableParent }
+foreach ($sub in @('bin', 'conf', 'lib', 'docs', 'jre', 'log')) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $PortableDir $sub) | Out-Null
+}
+Copy-Item -Force (Join-Path $DistDir 'src\main\scripts\jpc.bat') (Join-Path $PortableDir 'bin')
+Copy-Item -Force (Join-Path $DistDir 'src\main\resources\*') (Join-Path $PortableDir 'conf')
+Copy-Item -Force (Join-Path $ProjectDir 'README.md') (Join-Path $PortableDir 'docs')
+Copy-Item -Force (Join-Path $InputDir '*.jar') (Join-Path $PortableDir 'lib')
+Copy-Item -Recurse -Force (Join-Path $RuntimeDir '*') (Join-Path $PortableDir 'jre')
+$PortableZip = Join-Path $DestDir "$AppName-$AppVersion-win-with-jre.zip"
+if (Test-Path $PortableZip) { Remove-Item -Force $PortableZip }
+Compress-Archive -Path $PortableDir -DestinationPath $PortableZip
+
 # ---- 5. 给 exe 嵌入 requireAdministrator 清单（WinDivert 需要管理员权限）----
 # mt.exe 随 Windows SDK / Visual Studio 一起安装，找不到就跳过，此时用 jpc-admin.bat 启动
 $Mt = Get-ChildItem -Path 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter 'mt.exe' -ErrorAction SilentlyContinue |
@@ -167,4 +187,5 @@ Write-Host ''
 Write-Host "打包完成：$AppDir"
 Write-Host "  启动器：$Exe（双击运行；若无管理员权限请用同目录 jpc-admin.bat）"
 Write-Host "  压缩包：$ZipPath"
+Write-Host "  便携包（自带 JRE，免安装 Java）：$PortableZip"
 if ($Installer) { Write-Host "  安装包：$(Join-Path $DestDir "$AppName-$AppVersion.exe")" }

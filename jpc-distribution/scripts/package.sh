@@ -46,7 +46,7 @@ esac
 
 # ---- 1. Maven 构建并收集运行期 jar ----
 echo "==> Maven 构建..."
-( cd "$PROJECT_DIR" && mvn -q -pl jpc-distribution -am package -DskipTests )
+( cd "$PROJECT_DIR" && mvn -q -pl jpc-distribution -am package -DskipTests -Dskip.frontend=true )
 
 MAIN_JAR="$(ls "$INPUT_DIR"/jpc-server-*.jar 2>/dev/null | head -1 || true)"
 [ -n "$MAIN_JAR" ] || { echo "未在 $INPUT_DIR 找到 jpc-server-*.jar" >&2; exit 1; }
@@ -103,6 +103,28 @@ fi
 mkdir -p "$CONF_TARGET" "$(dirname "$CONF_TARGET")/log"
 cp -f "$DIST_DIR"/src/main/resources/* "$CONF_TARGET/"
 
+# ---- 4b. 生成自带 JRE 的便携分发包（bin/conf/lib/jre/docs）----
+# 注意：jlink 产物与操作系统绑定，只能在当前平台生成该平台的 JRE。
+echo "==> 生成自带 JRE 的便携包..."
+PORTABLE_PARENT="$DEST_DIR/portable"
+PORTABLE_NAME="jpc-$APP_VERSION"
+PORTABLE_DIR="$PORTABLE_PARENT/$PORTABLE_NAME"
+rm -rf "$PORTABLE_PARENT"
+mkdir -p "$PORTABLE_DIR"/{bin,conf,lib,docs,jre,log}
+cp -f "$DIST_DIR"/src/main/scripts/*.sh "$PORTABLE_DIR/bin/"
+cp -f "$DIST_DIR"/src/main/resources/* "$PORTABLE_DIR/conf/"
+cp -f "$PROJECT_DIR/README.md" "$PORTABLE_DIR/docs/"
+cp -f "$INPUT_DIR"/*.jar "$PORTABLE_DIR/lib/"
+cp -rf "$RUNTIME_DIR"/. "$PORTABLE_DIR/jre/"
+OS_NAME="$(uname | tr '[:upper:]' '[:lower:]')"
+PORTABLE_ZIP="$DEST_DIR/$APP_NAME-$APP_VERSION-$OS_NAME-with-jre.zip"
+if command -v zip >/dev/null 2>&1; then
+    ( cd "$PORTABLE_PARENT" && zip -qr "$PORTABLE_ZIP" "$PORTABLE_NAME" )
+    echo "  便携包：$PORTABLE_ZIP"
+else
+    echo "  未找到 zip 命令，跳过便携压缩包；目录已生成：$PORTABLE_DIR" >&2
+fi
+
 # ---- 5. 打包压缩 ----
 echo "==> 压缩..."
 TARBALL="$DEST_DIR/$APP_NAME-$APP_VERSION-$(uname | tr '[:upper:]' '[:lower:]').tar.gz"
@@ -129,3 +151,4 @@ fi
 echo ""
 echo "打包完成：$APP_DIR"
 echo "  压缩包：$TARBALL"
+echo "  便携包（自带 JRE，免安装 Java）：$PORTABLE_ZIP"

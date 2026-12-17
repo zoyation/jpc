@@ -6,20 +6,16 @@
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BASE_DIR="$(dirname "$SCRIPT_DIR")"
 
-# Java 命令
+# Java 命令：优先使用分发包自带的 JRE，避免用户额外安装 Java
 JAVA_EXE="java"
-
-# 检查 JAVA_HOME
-if [ -z "$JAVA_HOME" ]; then
-    echo "错误：未设置 JAVA_HOME 环境变量"
-    exit 1
-fi
-
-JAVA_CMD="$JAVA_HOME/bin/$JAVA_EXE"
-
-# 检查 Java 是否存在
-if [ ! -x "$JAVA_CMD" ]; then
-    echo "错误：Java 不存在：$JAVA_CMD"
+if [ -x "$BASE_DIR/jre/bin/$JAVA_EXE" ]; then
+    JAVA_CMD="$BASE_DIR/jre/bin/$JAVA_EXE"
+elif [ -n "$JAVA_HOME" ] && [ -x "$JAVA_HOME/bin/$JAVA_EXE" ]; then
+    JAVA_CMD="$JAVA_HOME/bin/$JAVA_EXE"
+elif command -v "$JAVA_EXE" >/dev/null 2>&1; then
+    JAVA_CMD="$(command -v "$JAVA_EXE")"
+else
+    echo "错误：未找到 Java（分发包 jre/ 缺失，JAVA_HOME 未设置，PATH 中也无 java）"
     exit 1
 fi
 

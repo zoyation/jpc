@@ -1,50 +1,50 @@
 @echo off
 setlocal enabledelayedexpansion
 
+REM Switch console to UTF-8 so Java logs (UTF-8) display correctly
+chcp 65001 >nul
+
 title JPC Proxy Client
 
-REM 获取脚本所在目录
+REM Script directory and base directory
 set SCRIPT_DIR=%~dp0
 set BASE_DIR=%SCRIPT_DIR%..
 
-REM Java 命令
-set JAVA_EXE=java
+REM Java command: prefer the bundled JRE to avoid requiring a separate Java install
+set JAVA_EXE=java.exe
+set JAVA_CMD=%BASE_DIR%\jre\bin\%JAVA_EXE%
 
-REM 检查 JAVA_HOME
-if "%JAVA_HOME%"=="" (
-    echo 错误：未设置 JAVA_HOME 环境变量
-    pause
-    exit /b 1
-)
-
-set JAVA_CMD=%JAVA_HOME%\bin\%JAVA_EXE%
-
-REM 检查 Java 是否存在
 if not exist "%JAVA_CMD%" (
-    echo 错误：Java 不存在：%JAVA_CMD%
+    if "%JAVA_HOME%"=="" (
+        echo Error: bundled JRE not found and JAVA_HOME is not set
+        pause
+        exit /b 1
+    )
+    set JAVA_CMD=%JAVA_HOME%\bin\%JAVA_EXE%
+)
+
+if not exist "%JAVA_CMD%" (
+    echo Error: Java not found: %JAVA_CMD%
     pause
     exit /b 1
 )
 
-REM 构建 classpath
-set CLASSPATH=
-for %%i in ("%BASE_DIR%\lib\*.jar") do (
-    set CLASSPATH=!CLASSPATH!;%%i
-)
+REM Use classpath wildcard lib\* so Java expands all jars in the directory,
+REM avoiding the Windows 8191-char command line limit.
+set CLASSPATH=%BASE_DIR%\lib\*
 
-REM JVM 参数
+REM JVM options
 set JVM_OPTS=-Xms512m -Xmx2048m
 set JVM_OPTS=%JVM_OPTS% -XX:+UseG1GC
 set JVM_OPTS=%JVM_OPTS% -Dfile.encoding=UTF-8
 set JVM_OPTS=%JVM_OPTS% -Dlogback.configurationFile=%BASE_DIR%\conf\logback.xml
 
-REM 应用参数
+REM Application options
 set APP_OPTS=-Dconfig.dir=%BASE_DIR%\conf -Dlog.dir=%BASE_DIR%\log
 
-REM 主类
+REM Main class
 set MAIN_CLASS=com.tony.jpc.server.JpcServerApplication
 
-REM 处理命令行参数
 if "%1"=="" goto main
 if "%1"=="start" goto start
 if "%1"=="stop" goto stop
@@ -53,24 +53,24 @@ if "%1"=="install-service" goto install_service
 if "%1"=="uninstall-service" goto uninstall_service
 
 :usage
-echo 用法：jpc [command]
-echo 命令:
-echo   start           启动应用
-echo   stop            停止应用
-echo   restart         重启应用
-echo   install-service 安装为系统服务
-echo   uninstall-service 卸载系统服务
+echo Usage: jpc [command]
+echo Commands:
+echo   start            Start the application
+echo   stop             Stop the application
+echo   restart          Restart the application
+echo   install-service  Install as a Windows service
+echo   uninstall-service  Uninstall the Windows service
 goto end
 
 :start
-echo 正在启动 JPC Proxy Client...
-%JAVA_CMD% %JVM_OPTS% %APP_OPTS% -cp "%BASE_DIR%\lib\*;%CLASSPATH%" %MAIN_CLASS%
+echo Starting JPC Proxy Client...
+%JAVA_CMD% %JVM_OPTS% %APP_OPTS% -cp "%CLASSPATH%" %MAIN_CLASS%
 goto end
 
 :stop
-echo 正在停止 JPC Proxy Client...
+echo Stopping JPC Proxy Client...
 wmic process where "CommandLine like '%%JpcServerApplication%%'" delete
-echo 已发送停止信号
+echo Stop signal sent
 goto end
 
 :restart
@@ -80,31 +80,31 @@ call :start
 goto end
 
 :install_service
-echo 正在安装系统服务...
+echo Installing Windows service...
 set SERVICE_NAME=JPCProxy
 set SERVICE_DISPLAY=JPC Proxy Client
-set SERVICE_DESC=高性能代理客户端 - 支持多操作系统网络拦截和代理转发
+set SERVICE_DESC=High-performance proxy client
 
-sc create %SERVICE_NAME% binPath= "\"%JAVA_CMD%\" %JVM_OPTS% %APP_OPTS% -cp \"%BASE_DIR%\lib\*;%CLASSPATH%\" %MAIN_CLASS%" start= auto
+sc create %SERVICE_NAME% binPath= "\"%JAVA_CMD%\" %JVM_OPTS% %APP_OPTS% -cp \"%CLASSPATH%\" %MAIN_CLASS%" start= auto
 sc config %SERVICE_NAME% DisplayName= "%SERVICE_DISPLAY%"
 sc description %SERVICE_NAME% "%SERVICE_DESC%"
 
-echo 系统服务已安装：%SERVICE_NAME%
-echo 使用以下命令管理服务:
-echo   net start %SERVICE_NAME%    - 启动服务
-echo   net stop %SERVICE_NAME%     - 停止服务
-echo   sc delete %SERVICE_NAME%    - 删除服务
+echo Service installed: %SERVICE_NAME%
+echo Manage with:
+echo   net start %SERVICE_NAME%    - start
+echo   net stop %SERVICE_NAME%     - stop
+echo   sc delete %SERVICE_NAME%    - delete
 goto end
 
 :uninstall_service
-echo 正在卸载系统服务...
+echo Uninstalling Windows service...
 sc stop JPCProxy
 sc delete JPCProxy
-echo 系统服务已卸载
+echo Service uninstalled
 goto end
 
 :main
-%JAVA_CMD% %JVM_OPTS% %APP_OPTS% -cp "%BASE_DIR%\lib\*;%CLASSPATH%" %MAIN_CLASS%
+%JAVA_CMD% %JVM_OPTS% %APP_OPTS% -cp "%CLASSPATH%" %MAIN_CLASS%
 
 :end
 endlocal
